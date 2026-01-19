@@ -2,7 +2,7 @@
 """
 Zenodo upload module for Transitous GTFS archive.
 
-Uploads archive files to Zenodo with versioning support.
+Uploads individual GTFS feed files to Zenodo with versioning support.
 Uses the same concept DOI for all uploads, creating new versions.
 """
 
@@ -95,8 +95,12 @@ def get_or_create_deposition(
         new_dep = existing_dep.new_version()
         
         # Clear existing files from the new version draft
-        for f in list(new_dep.files.data):
-            new_dep.files.delete(f.filename)
+        # Zenodo copies files from previous version by default
+        if new_dep.files:
+            if verbose:
+                print("Clearing files from previous version...")
+            for f in list(new_dep.files):
+                f.delete()
         
         if verbose:
             print(f"Created new version draft: {new_dep.id}")
@@ -114,9 +118,8 @@ def get_or_create_deposition(
         return dep
 
 
-def upload_to_zenodo(
-    archive_path: Path,
-    license_path: Optional[Path] = None,
+def upload_directory(
+    directory_path: Path,
     concept_id: Optional[int] = None,
     sandbox: bool = False,
     token: Optional[str] = None,
@@ -124,11 +127,10 @@ def upload_to_zenodo(
     verbose: bool = True
 ) -> dict:
     """
-    Upload an archive to Zenodo.
+    Upload all files in a directory to Zenodo.
     
     Args:
-        archive_path: Path to the archive zip file
-        license_path: Optional path to license.json file
+        directory_path: Directory containing files to upload
         concept_id: Existing concept DOI ID for versioning
         sandbox: Use sandbox.zenodo.org for testing
         token: Zenodo API token
@@ -138,9 +140,9 @@ def upload_to_zenodo(
     Returns:
         Dictionary with upload results (id, doi, concept_id, etc.)
     """
-    archive_path = Path(archive_path)
-    if not archive_path.exists():
-        raise FileNotFoundError(f"Archive not found: {archive_path}")
+    directory_path = Path(directory_path)
+    if not directory_path.is_dir():
+        raise NotADirectoryError(f"Directory not found: {directory_path}")
     
     # Create Zenodo client
     zen = get_zenodo_client(sandbox=sandbox, token=token)
@@ -148,19 +150,28 @@ def upload_to_zenodo(
     # Get or create deposition
     dep = get_or_create_deposition(zen, concept_id=concept_id, verbose=verbose)
     
-    # Upload archive file
-    if verbose:
-        print(f"Uploading archive: {archive_path.name}")
+    # Get all files to verify we have something to upload
+    files_to_upload = [f for f in directory_path.iterdir() if f.is_file() and not f.name.startswith('.')]
     
-    dep.files.create(str(archive_path))
-    
-    # Upload license.json if provided
-    if license_path and Path(license_path).exists():
+    if not files_to_upload:
+        print("⚠ No files found to upload in directory")
+    else:
+        # Upload each file
         if verbose:
-            print(f"Uploading license file: {license_path}")
-        dep.files.create(str(license_path))
+            print(f"Found {len(files_to_upload)} files to upload")
+            
+        for file_path in files_to_upload:
+            if verbose:
+                print(f"Uploading: {file_path.name}")
+            try:
+                dep.files.create(str(file_path))
+            except Exception as e:
+                print(f"❌ Failed to upload {file_path.name}: {e}")
+                # We might want to abort or continue depending on strictness
+                # For now, let's propagate error to ensure we don't publish partial datasets
+                raise
     
-    # Extract date from archive name for metadata
+    # Extract date from current time for metadata
     from datetime import datetime
     date_str = datetime.now().strftime("%Y-%m-%d")
     
@@ -218,18 +229,12 @@ def upload_to_zenodo(
 def main():
     """CLI entry point."""
     parser = argparse.ArgumentParser(
-        description="Upload GTFS archive to Zenodo"
+        description="Upload GTFS files directory to Zenodo"
     )
     parser.add_argument(
-        "archive",
+        "directory",
         type=Path,
-        help="Path to the archive zip file to upload"
-    )
-    parser.add_argument(
-        "--license-file",
-        type=Path,
-        default=None,
-        help="Path to license.json file (optional)"
+        help="Directory containing files to upload"
     )
     parser.add_argument(
         "--concept-id",
@@ -270,9 +275,8 @@ def main():
             concept_id = int(env_concept_id)
     
     try:
-        result = upload_to_zenodo(
-            archive_path=args.archive,
-            license_path=args.license_file,
+        result = upload_directory(
+            directory_path=args.directory,
             concept_id=concept_id,
             sandbox=args.sandbox,
             token=args.token,

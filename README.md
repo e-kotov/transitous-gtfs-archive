@@ -81,6 +81,53 @@ This project follows the **[Bus Open Data Service Zenodo Strategy](https://zenod
 
 ---
 
+## 💻 Developer Guide
+
+### Local Setup
+This project uses **[uv](https://github.com/astral-sh/uv)** for fast Python package management.
+
+1.  **Install `uv`** (if not already installed):
+    ```bash
+    curl -LsSf https://astral.sh/uv/install.sh | sh
+    ```
+
+2.  **Install dependencies**:
+    ```bash
+    uv sync
+    ```
+
+3.  **Run Tests**:
+    ```bash
+    uv run pytest tests/
+    ```
+
+4.  **Dry Run (Archive Only)**:
+    ```bash
+    uv run python -m src.archive --dry-run
+    ```
+
+### Zenodo Integration Testing
+To test uploads without affecting the production dataset, use the Zenodo Sandbox.
+
+1.  **Create a Sandbox Token**:
+    *   Go to [sandbox.zenodo.org/account/settings/applications/tokens/new/](https://sandbox.zenodo.org/account/settings/applications/tokens/new/).
+    *   Create a token with `deposit:write` and `deposit:actions` scopes.
+
+2.  **Run with Sandbox**:
+    ```bash
+    # Set environment variables
+    export ZENODO_TOKEN="your_sandbox_token"
+    export ZENODO_SANDBOX="true"
+
+    # Download feeds to ./output/feeds
+    uv run python -m src.archive --output-dir ./output/feeds
+
+    # Upload to Zenodo Sandbox
+    uv run python -m src.zenodo_upload ./output/feeds
+    ```
+
+---
+
 
 # Preview of content of https://api.transitous.org/gtfs/
 

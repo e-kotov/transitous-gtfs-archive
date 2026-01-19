@@ -72,18 +72,21 @@ jobs:
           if [ "$DRY_RUN" = "true" ]; then
             echo "Running in dry-run mode..."
             uv run python -m src.archive --dry-run
+            # Create a dummy directory for workflow continuity in dry-run
+            mkdir -p ./output/feeds
           else
             echo "Running archive script..."
-            uv run python -m src.archive --output-dir ./output
+            uv run python -m src.archive --output-dir ./output/feeds
           fi
 
       - name: Check Disk Usage After Download
         run: |
           echo "=== Disk Usage After Download ==="
           df -h /
-          if [ -d "./output" ]; then
-            echo "=== Archive Contents ==="
-            ls -lh ./output/
+          if [ -d "./output/feeds" ]; then
+            echo "=== Feeds Contents ==="
+            ls -lh ./output/feeds/ | head -n 20
+            echo "... (and more)"
           fi
 
       - name: Upload to Zenodo
@@ -94,26 +97,13 @@ jobs:
           ZENODO_SANDBOX: ${{ vars.ZENODO_SANDBOX || 'false' }}
           PUBLISH: ${{ github.event.inputs.publish || 'false' }}
         run: |
-          ARCHIVE_FILE=$(ls ./output/*.zip | head -1)
-          LICENSE_FILE="./output/feeds/license.json"
+          FEEDS_DIR="./output/feeds"
           
-          ARGS="$ARCHIVE_FILE"
-          
-          if [ -f "$LICENSE_FILE" ]; then
-            ARGS="$ARGS --license-file $LICENSE_FILE"
-          fi
+          ARGS="$FEEDS_DIR"
           
           if [ "$PUBLISH" = "true" ]; then
             ARGS="$ARGS --publish"
           fi
           
-          echo "Uploading to Zenodo..."
+          echo "Uploading directory to Zenodo..."
           uv run python -m src.zenodo_upload $ARGS
-
-      - name: Upload Archive Artifact
-        if: ${{ github.event.inputs.dry_run != 'true' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: gtfs-archive
-          path: ./output/*.zip
-          retention-days: 7
