@@ -30,14 +30,14 @@ def load_metadata(metadata_file: Optional[Path] = None) -> dict:
         Dictionary with metadata configuration
     """
     if metadata_file is None:
-        # Default to metadata.yaml in repository root
+        # Default to zenodo_metadata.yaml in repository root
         repo_root = Path(__file__).parent.parent
-        metadata_file = repo_root / "metadata.yaml"
+        metadata_file = repo_root / "zenodo_metadata.yaml"
     
     if not metadata_file.exists():
         raise FileNotFoundError(
             f"Metadata file not found: {metadata_file}\n"
-            f"Please create metadata.yaml with Zenodo metadata configuration."
+            f"Please create zenodo_metadata.yaml with Zenodo metadata configuration."
         )
     
     with open(metadata_file, 'r') as f:
