@@ -1,0 +1,8 @@
+{
+  "track_id": "verify-zenodo-versioning_20260119",
+  "type": "verification",
+  "status": "new",
+  "created_at": "2026-01-19T15:46:40+01:00",
+  "updated_at": "2026-01-19T15:46:40+01:00",
+  "description": "Verify Zenodo Sandbox versioning and metadata update workflow."
+}
