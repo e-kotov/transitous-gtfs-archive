@@ -9,30 +9,41 @@ Uses the same concept DOI for all uploads, creating new versions.
 import argparse
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
+
+import yaml
 
 # Import zen package for Zenodo API interaction
 from zen import Zenodo
 
 
-# Configuration
-DEFAULT_METADATA = {
-    "title": "Transitous GTFS Archive - {date}",
-    "description": (
-        "A snapshot of GTFS (General Transit Feed Specification) data from "
-        "Transitous (https://transitous.org/). This archive contains public transit "
-        "schedule data from multiple transit agencies worldwide, filtered to include "
-        "only feeds with open licenses that permit redistribution.\n\n"
-        "This dataset is automatically generated and published for research purposes, "
-        "enabling longitudinal accessibility analysis of public transit systems."
-    ),
-    "upload_type": "dataset",
-    "creators": [{"name": "Transitous GTFS Archive Contributors"}],
-    "keywords": ["GTFS", "public transit", "transportation", "open data", "transit schedules"],
-    "license": "cc-by-4.0",
-    "access_right": "open",
-}
+def load_metadata(metadata_file: Optional[Path] = None) -> dict:
+    """
+    Load metadata configuration from YAML file.
+    
+    Args:
+        metadata_file: Path to metadata YAML file. If None, uses metadata.yaml in repo root.
+        
+    Returns:
+        Dictionary with metadata configuration
+    """
+    if metadata_file is None:
+        # Default to metadata.yaml in repository root
+        repo_root = Path(__file__).parent.parent
+        metadata_file = repo_root / "metadata.yaml"
+    
+    if not metadata_file.exists():
+        raise FileNotFoundError(
+            f"Metadata file not found: {metadata_file}\n"
+            f"Please create metadata.yaml with Zenodo metadata configuration."
+        )
+    
+    with open(metadata_file, 'r') as f:
+        metadata = yaml.safe_load(f)
+    
+    return metadata
 
 
 def get_zenodo_client(sandbox: bool = False, token: Optional[str] = None) -> Zenodo:
@@ -171,27 +182,31 @@ def upload_directory(
                 # For now, let's propagate error to ensure we don't publish partial datasets
                 raise
     
-    # Extract date from current time for metadata
-    from datetime import datetime
-    date_str = datetime.now().strftime("%Y-%m-%d")
+    # Load metadata configuration
+    metadata = load_metadata()
+    
+    # Generate ISO-8601 version (YYYY-MM-DD)
+    version = datetime.now().strftime("%Y-%m-%d")
     
     # Set metadata
     if verbose:
         print("Setting metadata...")
     
-    dep.metadata.title = DEFAULT_METADATA["title"].format(date=date_str)
-    dep.metadata.description = DEFAULT_METADATA["description"]
-    dep.metadata.upload_type = DEFAULT_METADATA["upload_type"]
-    dep.metadata.access_right.set_open()
-    dep.metadata.license = DEFAULT_METADATA["license"]
+    # Title with version substitution
+    title = metadata["title"].format(version=version)
+    dep.metadata.title = title
+    dep.metadata.description = metadata["description"]
+    dep.metadata.upload_type = metadata["upload_type"]
+    dep.metadata.access_right.set_open(metadata["license"])
+    dep.metadata.version = version  # Set version field for Zenodo
     
     # Set creators
     dep.metadata.creators.clear()
-    for creator in DEFAULT_METADATA["creators"]:
+    for creator in metadata["creators"]:
         dep.metadata.creators.add(creator["name"])
     
     # Set keywords
-    for kw in DEFAULT_METADATA["keywords"]:
+    for kw in metadata["keywords"]:
         dep.metadata.keywords.add(kw)
     
     # Update the deposition with metadata

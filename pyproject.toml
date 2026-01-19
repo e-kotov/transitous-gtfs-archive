@@ -7,8 +7,9 @@ requires-python = ">=3.11"
 dependencies = [
     "requests>=2.31.0",
     "tqdm>=4.66.0",
-    "zen @ git+https://github.com/Open-Earth-Monitor/zen@896b42e46df2bef30363d2dd76002e290a5f5c65",
+    "zen @ git+https://github.com/e-kotov/zen.git@fix/metabase-list-string-init",
     "python-dateutil>=2.8.2",
+    "pyyaml>=6.0.3",
 ]
 
 [project.optional-dependencies]

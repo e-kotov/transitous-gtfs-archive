@@ -110,9 +110,9 @@ def create_and_publish_initial_record(zen: Zenodo, files: list[Path]) -> dict:
         dep.files.create(str(file_path))
     logger.info(f"✓ Uploaded {len(files)} files")
     
-    # Set metadata
-    date_str = datetime.now().strftime("%Y-%m-%d")
-    dep.metadata.title = f"Zenodo Versioning Test - v1 - {date_str}"
+    # Set metadata with ISO-8601 versioning
+    version_1 = datetime.now().strftime("%Y-%m-%d")
+    dep.metadata.title = f"Zenodo Versioning Test - {version_1}"
     dep.metadata.description = (
         "Test record for verifying Zenodo versioning workflow. "
         "This is version 1 of the test dataset."
@@ -122,7 +122,7 @@ def create_and_publish_initial_record(zen: Zenodo, files: list[Path]) -> dict:
     dep.metadata.creators.add("Test User")
     dep.metadata.keywords.add("test")
     dep.metadata.keywords.add("versioning")
-    dep.metadata.version = "1.0"
+    dep.metadata.version = version_1  # ISO date format
     
     # Update with metadata
     dep.update()
@@ -139,7 +139,7 @@ def create_and_publish_initial_record(zen: Zenodo, files: list[Path]) -> dict:
         "id": dep.id,
         "doi": dep.doi,
         "concept_id": dep.concept_id,
-        "version": "1.0"
+        "version": version_1
     }
 
 
@@ -198,15 +198,18 @@ def create_new_version(zen: Zenodo, record_a: dict, test_dir: Path) -> dict:
     logger.info(f"  Uploaded: {metadata_file.name}")
     logger.info("✓ Uploaded new version files")
     
-    # Update metadata
+    # Update metadata with new ISO date version
     logger.info("STEP 5: Updating metadata for version 2")
-    date_str = datetime.now().strftime("%Y-%m-%d")
-    record_b_dep.metadata.title = f"Zenodo Versioning Test - v2 - {date_str}"
+    # Simulate a different date for v2 (add 1 day for testing)
+    from datetime import timedelta
+    version_2 = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+    
+    record_b_dep.metadata.title = f"Zenodo Versioning Test - {version_2}"
     record_b_dep.metadata.description = (
         "Test record for verifying Zenodo versioning workflow. "
         "This is version 2 of the test dataset, created from version 1."
     )
-    record_b_dep.metadata.version = "2.0"
+    record_b_dep.metadata.version = version_2  # ISO date format
     
     record_b_dep.update()
     logger.info("✓ Metadata updated")
@@ -223,7 +226,7 @@ def create_new_version(zen: Zenodo, record_a: dict, test_dir: Path) -> dict:
         "id": record_b_dep.id,
         "doi": record_b_dep.doi,
         "concept_id": record_b_dep.concept_id,
-        "version": "2.0"
+        "version": version_2
     }
 
 

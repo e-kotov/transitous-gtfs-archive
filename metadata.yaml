@@ -1,0 +1,51 @@
+# Zenodo Metadata Configuration
+# This file defines the metadata used for all Transitous GTFS Archive uploads to Zenodo
+# See: https://developers.zenodo.org/#representation for full schema
+
+# Title template - {version} will be replaced with ISO date (YYYY-MM-DD)
+title: "Transitous GTFS Archive - {version}"
+
+# Detailed description of the dataset
+description: |
+  A snapshot of GTFS (General Transit Feed Specification) data from Transitous 
+  (https://transitous.org/). This archive contains public transit schedule data 
+  from multiple transit agencies worldwide, filtered to include only feeds with 
+  open licenses that permit redistribution.
+  
+  This dataset is automatically generated and published for research purposes, 
+  enabling longitudinal accessibility analysis of public transit systems.
+
+# Upload type: dataset, publication, image, video, software, lesson, physicalobject, other
+upload_type: dataset
+
+# Creators - list of authors/contributors
+creators:
+  - name: "Transitous GTFS Archive Contributors"
+    # affiliation: "Optional Organization"
+    # orcid: "0000-0000-0000-0000"
+
+# Keywords for discoverability
+keywords:
+  - GTFS
+  - public transit
+  - transportation
+  - open data
+  - transit schedules
+  - accessibility
+  - mobility
+
+# License: cc-by-4.0, cc-by-sa-4.0, mit, etc.
+# See: https://developers.zenodo.org/#licenses
+license: cc-by-4.0
+
+# Access right: open, embargoed, restricted, closed
+access_right: open
+
+# Optional: Communities to submit to (uncomment if needed)
+# communities:
+#   - identifier: "zenodo"
+
+# Optional: Additional metadata
+# notes: "Additional notes about this dataset"
+# references:
+#   - "https://transitous.org/"
