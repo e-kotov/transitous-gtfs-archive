@@ -1,0 +1,156 @@
+# Transitous GTFS Archiver
+
+## 📖 Project Context & Rationale
+This project automates the creation of regular (weekly/monthly) snapshots of the global GTFS data aggregated by [Transitous](https://transitous.org/).
+
+### The Problem
+While OSM provides excellent historical snapshots, public transit schedules (GTFS) are ephemeral. Once a schedule expires, the data is often lost. This makes historical accessibility research (e.g., "How did transit times in Berlin change between 2023 and 2025?") difficult or impossible.
+
+### Existing Solutions & Limitations
+*   **[Transitland](https://www.transit.land/):** Archives feeds but [restricts access to historical versions](https://github.com/transitland/transitland/discussions/362) to specific tiers/users.
+*   **[Mobility Database](https://mobilitydatabase.org/):** Primarily a catalog, not a deep historical archive.
+*   **[Bus Open Data Service (UK)](https://zenodo.org/records/14779119):** A successful precedent on Zenodo, but limited to UK data.
+
+### The Solution
+This project follows the **[Bus Open Data Service Zenodo Strategy](https://zenodo.org/records/14779119)**. It creates a "never wrong" open archive by:
+1.  Mirroring the community-driven [Transitous API](https://api.transitous.org/gtfs/).
+2.  Preserving the `license.json` to ensure proper attribution.
+3.  Publishing to **Zenodo** (CERN) for permanent DOI minting and academic citation.
+
+---
+
+## ⚙️ Architecture & Constraints
+
+### Workflow
+1.  **Trigger:** GitHub Actions (Cron Schedule).
+2.  **Fetch:** Download GTFS feeds from `https://api.transitous.org/gtfs/`.
+3.  **Package:** Bundle feeds + License Metadata + Readme.
+4.  **Publish:** Upload as a new version to the Zenodo Dataset.
+
+### Critical Constraints
+*   **Disk Space:** The dataset is ~10GB. GitHub Actions runners have ~14GB of usable SSD space.
+    *   *Implication:* We cannot "Download All" and then "Zip All" (requiring ~20GB).
+    *   *Strategy:* The script uses a **"Stream-and-Delete"** approach: Download Feed A -> Add to Zip -> Delete Feed A -> Repeat.
+*   **Licensing:** Data is aggregated from various sources.
+    *   *Strategy:* The archive includes the original `license.json`. Feeds marked as "No Redistribution" in their source metadata are filtered out during the download phase.
+
+---
+
+## 🛠️ Development Roadmap (Conductor Instructions)
+
+### Phase 1: Research & Validation (Pre-Code)
+*   [ ] **License Audit Script:** Create a script to parse `https://api.transitous.org/gtfs/license.json`.
+    *   *Task:* specific check for keywords: "no redistribution", "non-commercial", "private".
+    *   *Output:* A "blocklist" of feed IDs to exclude from the archive.
+*   [ ] **Storage Logic PoC:** Create a small test script that verifies `zipfile` can append to an archive while deleting the source file, ensuring disk usage remains flat.
+
+### Phase 2: Project Scaffolding
+*   [ ] Initialize repo with `src/`, `.gitignore`, and `requirements.txt` (`requests`, `tqdm`).
+*   [ ] Create a `docs/` folder and save the original PDF report/findings there for posterity.
+
+### Phase 3: The "Smart" Downloader (`src/archive.py`)
+*   [ ] Implement `FeedArchiver` class.
+*   [ ] **Step A:** Fetch `license.json`. Parse for valid/allowed feeds.
+*   [ ] **Step B (The Loop):**
+    *   Download Feed X via `wget` or `requests`.
+    *   Verify integrity (size > 0).
+    *   Append to `snapshot_YYYY_MM_DD.zip`.
+    *   **Delete** the source file immediately.
+*   [ ] **Step C:** Include the `license.json` and a generated `README_SNAPSHOT.md` inside the zip.
+
+### Phase 4: Zenodo Integration (`src/zenodo.py`)
+*   [ ] **Authentication:** Use `ZENODO_TOKEN` (env var).
+*   [ ] **Version Management:**
+    *   GET the latest deposition.
+    *   POST to `/depositions/:id/actions/newversion`.
+*   [ ] **Upload:** Stream the large `snapshot.zip` to the new bucket URL.
+*   [ ] **Publish:** POST to `/depositions/:id/actions/publish`.
+
+### Phase 5: Automation (`.github/workflows/archive.yml`)
+*   [ ] Schedule: `cron: '0 2 * * 1'` (Weekly, Monday at 2AM).
+*   [ ] Secrets: `ZENODO_TOKEN`, `ZENODO_DEPOSITION_ID`.
+*   [ ] **Timeout:** Explicitly set `timeout-minutes: 360` (Max allowed by GitHub Free Tier).
+
+---
+
+## ⚖️ Licensing
+*   **Code:** MIT License.
+*   **Data:** The archive is a **collection** of third-party data.
+    *   The Zenodo record is licensed as "Other (Open)" or "Various".
+    *   Users must refer to the included `license.json` for individual feed terms.
+
+---
+
+
+# Preview of content of https://api.transitous.org/gtfs/
+
+You will need to get a list of files save as CSV and find total size of all files for planning.
+
+Index of /
+../
+data/                                              19-Jan-2026 01:15                   -
+delay-tracker/                                     15-Sep-2025 15:47                   -
+gps-collector/                                     15-Sep-2025 15:48                   -
+scripts/                                           19-Jan-2026 01:00                   -
+ae_Dubai-RTA.gtfs.zip                              30-Dec-2025 19:56            14481006
+al_tirana.gtfs.zip                                 16-Jan-2026 17:06             2321260
+at_Linz-AG-2026.gtfs.zip                           16-Jan-2026 01:19             4297052
+at_PTA-Carinthia-Flex-2026.gtfs.zip                18-Jan-2026 14:44            40442867
+at_PTA-Eastern-Region-Flex-2026.gtfs.zip           18-Jan-2026 14:44           152192823
+at_PTA-Salzburg-Flex-2026.gtfs.zip                 18-Jan-2026 14:44            32262047
+at_PTA-Styria-Flex-2026.gtfs.zip                   18-Jan-2026 01:01            80853324
+at_PTA-Tyrol-2026.gtfs.zip                         18-Jan-2026 14:49            59320123
+at_PTA-Upper-Austria-Flex-2026.gtfs.zip            17-Jan-2026 01:06            50700131
+at_PTA-Vorarlberg-Flex-2026.gtfs.zip               18-Jan-2026 01:01            16409678
+at_Railway-Current-Reference-Data-2026.gtfs.zip    18-Jan-2026 14:48           144890430
+au-nsw_Transport-for-New-South-Wales-GSBC001.gt..> 06-Oct-2025 20:21             4859905
+au-nsw_Transport-for-New-South-Wales-GSBC002.gt..> 06-Oct-2025 20:22             7595467
+au-nsw_Transport-for-New-South-Wales-GSBC003.gt..> 06-Oct-2025 20:22             5217931
+au-nsw_Transport-for-New-South-Wales-GSBC004.gt..> 06-Oct-2025 20:22             5640346
+.... more lines
+us_flixbus.gtfs.zip                                19-Jan-2026 01:01             8027607
+xk_Trainkos.gtfs.zip                               20-Jun-2025 13:40               39484
+
+
+Transitous docs
+https://transitous.org/doc/
+
+Also
+
+Running a transitous instance locally
+Running a local instance of the transitous setup can be useful for debugging. The easiest way is to use the same container image that we use for fetching and importing the data on the CI.
+
+First, ensure that you have the Git submodules:
+
+git submodule update --remote --checkout --init
+Proceed by building the container:
+
+podman build ci/container/ -t transitous -f ci/container/Containerfile
+Enter the container:
+
+podman run -it -p 8080:8080 -v $PWD:/transitous:Z --userns=keep-id -w /transitous transitous
+Now inside the container, you can download and post-process the feeds you want.
+
+./src/fetch.py feeds/<region>.json
+If you want to download all of them instead, you can use mkdir -p out && cd out && wget --mirror -l 1 --no-parent --no-directories --accept gtfs.zip -e robots=off https://api.transitous.org/gtfs/ to download the postprocessed files from the Transitous server, or ./ci/fetch-feeds.py timer to process them yourself. However, importing all feeds will take about half an hour even on powerful hardware.
+
+The out/ directory should now contain a number of zip files.
+
+In addition to those, you also need a background map. Importing the entire planet would take too long, so for now, use a smaller region. You can find working map pbf downloads at Geofabrik. You can click on the region names to find downloads for smaller subregions.
+
+Then download the chosen region:
+
+wget https://download.geofabrik.de/europe/germany/berlin-latest.osm.pbf -P out
+In order to start motis, we need a config file listing all the feeds we want to use. You can generate one using our script:
+
+./src/generate-motis-config.py --skip-missing-files
+The generated config file still needs a small adjustment. Edit the line in out/config.yml that starts with osm: to point to your map, and remove the coastline option in tiles.
+
+You can then go to the out directory, import everything and start motis:
+
+cd out
+motis import
+motis server
+Once it's done, the motis web interface should be reachable on localhost:8080.
+
+But we don't need to run motis, we just need to download the feeds and license.json
