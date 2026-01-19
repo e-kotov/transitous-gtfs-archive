@@ -6,6 +6,7 @@
 ## Libraries & Tools
 *   **requests:** For HTTP interactions with Transitous and Zenodo APIs.
 *   **tqdm:** For progress bars during large file operations.
+*   **PyYAML:** For parsing external metadata configuration.
 *   **zen:** Python library for Zenodo API interactions and deposition management (versioning support).
 
 ## Environment & Build

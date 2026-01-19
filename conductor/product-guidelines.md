@@ -11,7 +11,7 @@
     *   Clear mapping of the archived folder structure.
     *   Explanation of `license.json` fields and their implications for reuse.
     *   Definition of the "snapshot" concept (completeness, timestamping).
-    *   **Versioning:** How Zenodo DOIs map to specific snapshots.
+    *   **Versioning:** Snapshots use ISO-8601 date versioning (YYYY-MM-DD) for consistency and precise citation.
 
 ### 2. Operational Runbooks
 *   **Audience:** Maintainers & Contributors.

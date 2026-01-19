@@ -26,7 +26,7 @@ To create a permanent historical archive of global public transit schedules for 
 ### 3. Zenodo Integration
 *   **Goal:** Permanent hosting and citation.
 *   **Mechanism:** Upload the final snapshot to a Zenodo Dataset via API.
-*   **Metadata:** Auto-update versioning and publication details.
+*   **Metadata:** Auto-update versioning and publication details. Uses ISO-8601 date versioning (YYYY-MM-DD) for consistent snapshots.
 
 ### 4. Zero-Maintenance Automation
 *   **Goal:** Set-and-forget operation.
