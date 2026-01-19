@@ -63,7 +63,10 @@ jobs:
         run: uv python install 3.12
 
       - name: Install Dependencies
-        run: uv sync --all-extras
+        run: uv sync --all-extras --dev
+
+      - name: Patch Zen Library
+        run: uv run python src/patch_zen.py
 
       - name: Run Archive Script
         env:
