@@ -73,6 +73,7 @@ def download_file(url: str, dest_path: Path, retries: int = MAX_RETRIES, progres
 
 def download_all_feeds(
     output_dir: Path = DEFAULT_OUTPUT_DIR,
+    limit: Optional[int] = None,
     dry_run: bool = False,
     verbose: bool = True
 ) -> tuple[int, int]:
@@ -144,6 +145,11 @@ def download_all_feeds(
             print(f"❌ Failed to download: {feed_name}")
             fail_count += 1
             
+        if limit is not None and success_count >= limit:
+            if verbose:
+                print(f"\nReached download limit ({limit}). Stopping.")
+            break
+            
     if verbose:
         print(f"\n{'=' * 40}")
         print(f"Download complete!")
@@ -172,6 +178,12 @@ def main():
         help="Print what would be done without downloading"
     )
     parser.add_argument(
+        "-l", "--limit",
+        type=int,
+        default=None,
+        help="Limit the number of feeds to download"
+    )
+    parser.add_argument(
         "-q", "--quiet",
         action="store_true",
         help="Suppress progress output"
@@ -181,6 +193,7 @@ def main():
     
     success, failed = download_all_feeds(
         output_dir=args.output_dir,
+        limit=args.limit,
         dry_run=args.dry_run,
         verbose=not args.quiet
     )

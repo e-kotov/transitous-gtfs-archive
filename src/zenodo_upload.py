@@ -95,7 +95,14 @@ def get_or_create_deposition(
         existing_dep = None
         
         for dep in depositions:
-            if dep.concept_id == concept_id:
+            # dep.concept_id might be string or int, ensure safe comparison
+            current_concept_id = str(dep.concept_id)
+            target_concept_id = str(concept_id)
+            
+            if verbose:
+                print(f"  Checking dep {dep.id} (concept: {current_concept_id})")
+            
+            if current_concept_id == target_concept_id:
                 existing_dep = dep
                 break
         
