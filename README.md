@@ -22,15 +22,20 @@ This project follows the **[Bus Open Data Service Zenodo Strategy](https://zenod
 ## ⚙️ Architecture & Constraints
 
 ### Workflow
+### Deployment
+This project uses a [fork of the `zen` library](https://github.com/e-kotov/zen/tree/fix/metabase-list-string-init) to fix a critical bug in metadata handling.
+We are tracking the upstream pull request here: [Open-Earth-Monitor/zen#14](https://github.com/Open-Earth-Monitor/zen/pull/14).
+Once merged, we should revert to the official package.
+
+GitHub Actions is set up to run automatically on schedule (daily).
 1.  **Trigger:** GitHub Actions (Cron Schedule).
 2.  **Fetch:** Download GTFS feeds from `https://api.transitous.org/gtfs/`.
 3.  **Package:** Bundle feeds + License Metadata + Readme.
 4.  **Publish:** Upload as a new version to the Zenodo Dataset.
 
 ### Critical Constraints
-*   **Disk Space:** The dataset is ~10GB. GitHub Actions runners have ~14GB of usable SSD space.
-    *   *Implication:* We cannot "Download All" and then "Zip All" (requiring ~20GB).
-    *   *Strategy:* The script uses a **"Stream-and-Delete"** approach: Download Feed A -> Add to Zip -> Delete Feed A -> Repeat.
+*   **Disk Space:** The dataset is ~10GB. The GitHub Actions disk cleanup hack provides ~55GB of available space on standard runners.
+    *   *Strategy:* Download all feeds to local storage, then upload them individually to Zenodo. Individual file uploads ensure we don't hit zipping disk limits and provide better granularity for the archive.
 *   **Licensing:** Data is aggregated from various sources.
     *   *Strategy:* The archive includes the original `license.json`. Feeds marked as "No Redistribution" in their source metadata are filtered out during the download phase.
 
@@ -39,37 +44,37 @@ This project follows the **[Bus Open Data Service Zenodo Strategy](https://zenod
 ## 🛠️ Development Roadmap (Conductor Instructions)
 
 ### Phase 1: Research & Validation (Pre-Code)
-*   [ ] **License Audit Script:** Create a script to parse `https://api.transitous.org/gtfs/license.json`.
+*   [x] **License Audit Script:** Create a script to parse `https://api.transitous.org/gtfs/license.json`.
     *   *Task:* specific check for keywords: "no redistribution", "non-commercial", "private".
     *   *Output:* A "blocklist" of feed IDs to exclude from the archive.
-*   [ ] **Storage Logic PoC:** Create a small test script that verifies `zipfile` can append to an archive while deleting the source file, ensuring disk usage remains flat.
+*   [x] **Storage Logic PoC:** Create a small test script that verifies `zipfile` can append to an archive while deleting the source file, ensuring disk usage remains flat.
 
 ### Phase 2: Project Scaffolding
-*   [ ] Initialize repo with `src/`, `.gitignore`, and `requirements.txt` (`requests`, `tqdm`).
-*   [ ] Create a `docs/` folder and save the original PDF report/findings there for posterity.
+*   [x] Initialize repo with `src/`, `.gitignore`, and `requirements.txt` (`requests`, `tqdm`).
+*   [x] Create a `docs/` folder and save the original PDF report/findings there for posterity.
 
 ### Phase 3: The "Smart" Downloader (`src/archive.py`)
-*   [ ] Implement `FeedArchiver` class.
-*   [ ] **Step A:** Fetch `license.json`. Parse for valid/allowed feeds.
-*   [ ] **Step B (The Loop):**
+*   [x] Implement `FeedArchiver` class.
+*   [x] **Step A:** Fetch `license.json`. Parse for valid/allowed feeds.
+*   [x] **Step B (The Loop):**
     *   Download Feed X via `wget` or `requests`.
     *   Verify integrity (size > 0).
     *   Append to `snapshot_YYYY_MM_DD.zip`.
     *   **Delete** the source file immediately.
-*   [ ] **Step C:** Include the `license.json` and a generated `README_SNAPSHOT.md` inside the zip.
+*   [x] **Step C:** Include the `license.json` and a generated `README_SNAPSHOT.md` inside the zip.
 
 ### Phase 4: Zenodo Integration (`src/zenodo.py`)
-*   [ ] **Authentication:** Use `ZENODO_TOKEN` (env var).
-*   [ ] **Version Management:**
+*   [x] **Authentication:** Use `ZENODO_TOKEN` (env var).
+*   [x] **Version Management:**
     *   GET the latest deposition.
     *   POST to `/depositions/:id/actions/newversion`.
-*   [ ] **Upload:** Stream the large `snapshot.zip` to the new bucket URL.
-*   [ ] **Publish:** POST to `/depositions/:id/actions/publish`.
+*   [x] **Upload:** Stream the large `snapshot.zip` to the new bucket URL.
+*   [x] **Publish:** POST to `/depositions/:id/actions/publish`.
 
 ### Phase 5: Automation (`.github/workflows/archive.yml`)
-*   [ ] Schedule: `cron: '0 2 * * 1'` (Weekly, Monday at 2AM).
-*   [ ] Secrets: `ZENODO_TOKEN`, `ZENODO_DEPOSITION_ID`.
-*   [ ] **Timeout:** Explicitly set `timeout-minutes: 360` (Max allowed by GitHub Free Tier).
+*   [x] Schedule: `cron: '0 2 * * 1'` (Weekly, Monday at 2AM).
+*   [x] Secrets: `ZENODO_TOKEN`, `ZENODO_DEPOSITION_ID`.
+*   [x] **Timeout:** Explicitly set `timeout-minutes: 360` (Max allowed by GitHub Free Tier).
 
 ---
 

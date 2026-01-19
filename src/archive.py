@@ -71,6 +71,33 @@ def download_file(url: str, dest_path: Path, retries: int = MAX_RETRIES, progres
     return False
 
 
+def generate_readme(path: Path, feed_count: int):
+    """
+    Generate a README file to serve as the default preview on Zenodo.
+    
+    Args:
+        path: Path to save the README
+        feed_count: Total number of feeds available in this snapshot
+    """
+    # Load template
+    from jinja2 import Environment, FileSystemLoader
+    
+    # Assuming templates are in 'templates' dir relative to root or we find them relative to script
+    # This script is in src/, so templates is ../templates
+    template_dir = Path(__file__).parent.parent / "templates"
+    env = Environment(loader=FileSystemLoader(template_dir))
+    template = env.get_template("README.md.jinja2")
+    
+    content = template.render(
+        snapshot_date=time.strftime('%Y-%m-%d'),
+        feed_count=feed_count
+    )
+
+    with open(path, "w") as f:
+        f.write(content)
+
+
+
 def download_all_feeds(
     output_dir: Path = DEFAULT_OUTPUT_DIR,
     limit: Optional[int] = None,
@@ -112,7 +139,7 @@ def download_all_feeds(
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     
-    # Download license.json for attribution
+    # Download raw license.json for attribution
     license_path = output_dir / "license.json"
     try:
         download_file(LICENSE_JSON_URL, license_path, progress=False)
@@ -121,8 +148,32 @@ def download_all_feeds(
     except Exception as e:
         print(f"⚠ Warning: Could not download license.json: {e}")
     
+    # Generate README for default preview
+    readme_path = output_dir / "00_README.md"
+    try:
+        generate_readme(readme_path, len(allowed_feeds))
+        if verbose:
+            print("✓ Generated 00_README.md")
+    except Exception as e:
+        print(f"⚠ Warning: Could not generate README: {e}")
+        
+    # Copy download scripts
+    import shutil
+    scripts = ["download_data.py", "download_data.sh", "download_data.ps1", "download_data.R"]
+    for script in scripts:
+        try:
+            src_script = Path(__file__).parent / script
+            dst_script = output_dir / script
+            shutil.copy(src_script, dst_script)
+            if verbose:
+                print(f"✓ Copied {script}")
+        except Exception as e:
+             print(f"⚠ Warning: Could not copy {script}: {e}")
+
+    
     success_count = 0
     fail_count = 0
+    downloaded_feeds_metadata = []
     
     feed_iterator = tqdm(allowed_feeds, desc="Downloading feeds") if verbose else allowed_feeds
     
@@ -130,17 +181,24 @@ def download_all_feeds(
         feed_name = feed['name']
         feed_url = feed['url']
         
-        # Determine filename from URL
-        url_filename = feed_url.split('/')[-1]
-        if not url_filename.endswith('.zip'):
-            # Sanitize feed name for filename
-            safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in feed_name)
-            url_filename = f"{safe_name}.zip"
+        # Determine filename: prefer 'filename' from metadata, then URL, then sanitized name
+        if feed.get('filename'):
+             url_filename = feed['filename']
+        else:
+            url_filename = feed_url.split('/')[-1]
+            if not url_filename.endswith('.zip'):
+                # Sanitize feed name for filename
+                safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in feed_name)
+                url_filename = f"{safe_name}.zip"
         
         dest_path = output_dir / url_filename
         
         if download_file(feed_url, dest_path):
             success_count += 1
+            # Record metadata with the confirmed filename
+            meta = feed.copy()
+            meta['archive_filename'] = url_filename
+            downloaded_feeds_metadata.append(meta)
         else:
             print(f"❌ Failed to download: {feed_name}")
             fail_count += 1
@@ -149,6 +207,17 @@ def download_all_feeds(
             if verbose:
                 print(f"\nReached download limit ({limit}). Stopping.")
             break
+    
+    # Save catalog.json with actual downloaded feeds and filenames
+    import json
+    catalog_path = output_dir / "01_catalog.json"
+    try:
+        with open(catalog_path, "w") as f:
+            json.dump(downloaded_feeds_metadata, f, indent=2)
+        if verbose:
+            print("✓ Generated 01_catalog.json")
+    except Exception as e:
+         print(f"⚠ Warning: Could not generate catalog.json: {e}")
             
     if verbose:
         print(f"\n{'=' * 40}")

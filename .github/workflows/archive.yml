@@ -65,9 +65,6 @@ jobs:
       - name: Install Dependencies
         run: uv sync --all-extras --dev
 
-      - name: Patch Zen Library
-        run: uv run python src/patch_zen.py
-
       - name: Run Archive Script
         env:
           DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}

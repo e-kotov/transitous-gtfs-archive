@@ -10,6 +10,7 @@ dependencies = [
     "zen @ git+https://github.com/e-kotov/zen.git@fix/metabase-list-string-init",
     "python-dateutil>=2.8.2",
     "pyyaml>=6.0.3",
+    "jinja2>=3.1.6",
 ]
 
 [project.optional-dependencies]

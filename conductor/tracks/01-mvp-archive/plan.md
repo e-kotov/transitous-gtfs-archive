@@ -7,38 +7,35 @@
 ## Proposed Changes
 
 ### Project Structure
-#### [NEW] [src/__init__.py](file:///Users/ek/home/sync/personal/code_repository/pet_projects/transitous-gtfs-archive/src/__init__.py)
+#### [x] [src/__init__.py](file:///Users/ek/home/sync/personal/code_repository/pet_projects/transitous-gtfs-archive/src/__init__.py)
 *   Initialize Python package.
 
-#### [NEW] [requirements.txt](file:///Users/ek/home/sync/personal/code_repository/pet_projects/transitous-gtfs-archive/requirements.txt)
-*   Add `requests`, `tqdm`.
+#### [x] [requirements.txt](file:///Users/ek/home/sync/personal/code_repository/pet_projects/transitous-gtfs-archive/requirements.txt)
+*   Converted to `pyproject.toml` for `uv` support.
 
 ### Source Code
-#### [NEW] [src/audit.py](file:///Users/ek/home/sync/personal/code_repository/pet_projects/transitous-gtfs-archive/src/audit.py)
+#### [x] [src/audit.py](file:///Users/ek/home/sync/personal/code_repository/pet_projects/transitous-gtfs-archive/src/audit.py)
 *   **Function:** `get_allowed_feeds()`
 *   **Logic:** Download `license.json`, filter out "no redistribution" feeds, return list of safe URLs.
 
-#### [NEW] [src/archive.py](file:///Users/ek/home/sync/personal/code_repository/pet_projects/transitous-gtfs-archive/src/archive.py)
+#### [x] [src/archive.py](file:///Users/ek/home/sync/personal/code_repository/pet_projects/transitous-gtfs-archive/src/archive.py)
 *   **Logic:**
     1. Call `get_allowed_feeds()` from `audit.py`.
-    2. Initialize `zipfile.ZipFile` in append mode.
-    3. Loop through feeds:
-       - `wget` to temp path.
-       - `zip.write(temp_path)`.
-       - `os.remove(temp_path)`.
+    2. Download feeds to output directory.
+    3. No zip creation needed (switched to individual file uploads).
 
 ### Automation
-#### [NEW] [.github/workflows/archive.yml](file:///Users/ek/home/sync/personal/code_repository/pet_projects/transitous-gtfs-archive/.github/workflows/archive.yml)
+#### [x] [.github/workflows/archive.yml](file:///Users/ek/home/sync/personal/code_repository/pet_projects/transitous-gtfs-archive/.github/workflows/archive.yml)
 *   **Job:** `archive`
 *   **Step 1:** Checkout.
 *   **Step 2:** **Disk Space Cleanup** (sudo rm -rf /usr/lib/jvm etc...).
-*   **Step 3:** Install Dependencies.
+*   **Step 3:** Install Dependencies (uv).
 *   **Step 4:** Run `python src/archive.py`.
 
 ## Verification Plan
 ### Automated Tests
-*   **Unit Tests:** Create `tests/test_audit.py` to mock `license.json` responses and verify filtering logic.
-*   **Dry Run:** Run `src/archive.py --dry-run` locally to verify it fetches URLs without downloading gigabytes.
+*   [x] **Unit Tests:** Created `tests/test_audit.py` to mock `license.json` responses and verify filtering logic.
+*   [x] **Dry Run:** Verified `src/archive.py --dry-run` locally.
 
 ### Manual Verification
-*   **GitHub Action Run:** Trigger the workflow manually and inspect the "Disk Space Cleanup" step logs to see reclaimed space (using `df -h`).
+*   [x] **Local Sandbox Test:** Verified `test_sandbox.sh` against Zenodo Sandbox.

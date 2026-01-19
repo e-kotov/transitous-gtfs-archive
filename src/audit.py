@@ -88,11 +88,17 @@ def get_allowed_feeds(
         
         # Ensure we have a valid URL
         if can_redistribute and feed_url:
-            allowed_feeds.append({
+            feed_data = {
                 "name": feed_name,
                 "url": feed_url,
-                "license": {"type": spdx_id}
-            })
+                "license": {"type": spdx_id},
+                # Extra metadata for easier filtering
+                "country_code": feed.get("country_code"),
+                "region_name": feed.get("region_name"),
+                "filename": feed.get("filename"), # Preferred filename from Transitous
+                "operators": feed.get("operators", [])
+            }
+            allowed_feeds.append(feed_data)
     
     return allowed_feeds
 

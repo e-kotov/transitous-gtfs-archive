@@ -2,7 +2,7 @@ set -e
 
 # Configuration
 TEST_DIR="dist/e2e_test"
-LIMIT=2
+LIMIT=10
 # Set ZENODO_TOKEN in your environment or .env file
 # Source .env if it exists
 if [ -f .env ]; then

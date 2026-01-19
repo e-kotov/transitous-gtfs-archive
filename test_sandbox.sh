@@ -13,8 +13,7 @@ if [ -z "$ZENODO_TOKEN" ]; then
     exit 1
 fi
 
-echo "Ensuring zen library is patched..."
-uv run python src/patch_zen.py
+
 
 echo "Environment:"
 echo "  Token: ${ZENODO_TOKEN:0:5}..."
