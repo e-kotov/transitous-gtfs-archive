@@ -2,15 +2,14 @@
 """
 Archive module for Transitous GTFS feeds.
 
-Downloads allowed GTFS feeds using a stream-and-delete strategy
-to minimize disk usage on constrained environments like GitHub Actions.
+Downloads allowed GTFS feeds and creates a zip archive for Zenodo upload.
+With the disk space cleanup hack, we have ~55GB available, so we can
+download all feeds before archiving.
 """
 
 import argparse
 import os
-import shutil
 import sys
-import tempfile
 import time
 import zipfile
 from datetime import datetime
@@ -25,13 +24,14 @@ from .audit import get_allowed_feeds, fetch_license_json, LICENSE_JSON_URL
 
 # Configuration
 DEFAULT_OUTPUT_DIR = Path("./output")
+DEFAULT_FEEDS_DIR = Path("./output/feeds")
 DEFAULT_ARCHIVE_NAME = "transitous-gtfs-{date}.zip"
 MAX_RETRIES = 3
 RETRY_DELAY = 5  # seconds
 CHUNK_SIZE = 8192  # 8KB chunks for streaming
 
 
-def download_file(url: str, dest_path: Path, retries: int = MAX_RETRIES) -> bool:
+def download_file(url: str, dest_path: Path, retries: int = MAX_RETRIES, progress: bool = False) -> bool:
     """
     Download a file with retry logic.
     
@@ -39,6 +39,7 @@ def download_file(url: str, dest_path: Path, retries: int = MAX_RETRIES) -> bool
         url: URL to download from
         dest_path: Local path to save file
         retries: Number of retry attempts
+        progress: Show progress bar
         
     Returns:
         True if successful, False otherwise
@@ -50,13 +51,17 @@ def download_file(url: str, dest_path: Path, retries: int = MAX_RETRIES) -> bool
             
             total_size = int(response.headers.get('content-length', 0))
             
+            # Ensure parent directory exists
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            
             with open(dest_path, 'wb') as f:
-                if total_size > 0:
-                    for chunk in response.iter_content(chunk_size=CHUNK_SIZE):
-                        if chunk:
-                            f.write(chunk)
+                if progress and total_size > 0:
+                    with tqdm(total=total_size, unit='B', unit_scale=True, desc=dest_path.name) as pbar:
+                        for chunk in response.iter_content(chunk_size=CHUNK_SIZE):
+                            if chunk:
+                                f.write(chunk)
+                                pbar.update(len(chunk))
                 else:
-                    # No content-length header, just write
                     for chunk in response.iter_content(chunk_size=CHUNK_SIZE):
                         if chunk:
                             f.write(chunk)
@@ -71,26 +76,94 @@ def download_file(url: str, dest_path: Path, retries: int = MAX_RETRIES) -> bool
     return False
 
 
+def download_all_feeds(
+    feeds_dir: Path = DEFAULT_FEEDS_DIR,
+    dry_run: bool = False,
+    verbose: bool = True
+) -> tuple[list[Path], list[str]]:
+    """
+    Download all allowed GTFS feeds to a local directory.
+    
+    Args:
+        feeds_dir: Directory to save feeds
+        dry_run: If True, only print what would be done
+        verbose: If True, print progress information
+        
+    Returns:
+        Tuple of (list of downloaded file paths, list of failed feed names)
+    """
+    if verbose:
+        print("Fetching license information...")
+    
+    try:
+        license_data = fetch_license_json()
+    except requests.RequestException as e:
+        print(f"❌ Failed to fetch license.json: {e}")
+        return [], []
+    
+    allowed_feeds = get_allowed_feeds(license_data)
+    
+    if verbose:
+        print(f"Found {len(allowed_feeds)} feeds allowed for redistribution")
+    
+    if dry_run:
+        print("\n[DRY RUN] Would download the following feeds:")
+        for feed in allowed_feeds:
+            print(f"  • {feed['name']}: {feed['url']}")
+        return [], []
+    
+    # Create feeds directory
+    feeds_dir = Path(feeds_dir)
+    feeds_dir.mkdir(parents=True, exist_ok=True)
+    
+    downloaded_files = []
+    failed_feeds = []
+    
+    feed_iterator = tqdm(allowed_feeds, desc="Downloading feeds") if verbose else allowed_feeds
+    
+    for feed in feed_iterator:
+        feed_name = feed['name']
+        feed_url = feed['url']
+        
+        # Determine filename from URL
+        url_filename = feed_url.split('/')[-1]
+        if not url_filename.endswith('.zip'):
+            # Sanitize feed name for filename
+            safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in feed_name)
+            url_filename = f"{safe_name}.zip"
+        
+        dest_path = feeds_dir / url_filename
+        
+        if download_file(feed_url, dest_path):
+            downloaded_files.append(dest_path)
+        else:
+            print(f"❌ Failed to download: {feed_name}")
+            failed_feeds.append(feed_name)
+    
+    return downloaded_files, failed_feeds
+
+
 def create_archive(
     output_dir: Path = DEFAULT_OUTPUT_DIR,
+    feeds_dir: Path = DEFAULT_FEEDS_DIR,
     archive_name: Optional[str] = None,
     dry_run: bool = False,
     verbose: bool = True
 ) -> Optional[Path]:
     """
-    Create a GTFS archive using stream-and-delete strategy.
+    Create a GTFS archive from downloaded feeds.
     
-    Downloads feeds one-by-one, adds them to a zip archive,
-    and immediately deletes the temporary file to minimize disk usage.
+    Downloads all feeds first, then creates a single zip archive.
     
     Args:
         output_dir: Directory to save the archive
+        feeds_dir: Directory containing downloaded feeds
         archive_name: Name of the output zip file (or None for auto-generated)
         dry_run: If True, only print what would be done without downloading
         verbose: If True, print progress information
         
     Returns:
-        Path to the created archive, or None if dry_run
+        Path to the created archive, or None if dry_run or failure
     """
     # Generate archive name with date
     date_str = datetime.now().strftime("%Y%m%d")
@@ -102,87 +175,50 @@ def create_archive(
     output_dir.mkdir(parents=True, exist_ok=True)
     archive_path = output_dir / archive_name
     
-    # Fetch license data and allowed feeds
-    if verbose:
-        print("Fetching license information...")
-    
-    try:
-        license_data = fetch_license_json()
-    except requests.RequestException as e:
-        print(f"❌ Failed to fetch license.json: {e}")
-        return None
-    
-    allowed_feeds = get_allowed_feeds(license_data)
-    
-    if verbose:
-        print(f"Found {len(allowed_feeds)} feeds allowed for redistribution")
-    
     if dry_run:
-        print("\n[DRY RUN] Would download the following feeds:")
-        for feed in allowed_feeds:
-            print(f"  • {feed['name']}: {feed['url']}")
+        # Just show what feeds would be downloaded
+        downloaded_files, _ = download_all_feeds(feeds_dir, dry_run=True, verbose=verbose)
         print(f"\n[DRY RUN] Would create archive: {archive_path}")
         return None
     
-    # Create temporary directory for downloads
-    with tempfile.TemporaryDirectory() as temp_dir:
-        temp_path = Path(temp_dir)
-        
-        # First, save the license.json for attribution
-        license_path = temp_path / "license.json"
-        try:
-            response = requests.get(LICENSE_JSON_URL, timeout=30)
-            response.raise_for_status()
-            license_path.write_text(response.text)
-        except requests.RequestException as e:
-            print(f"⚠ Warning: Could not save license.json: {e}")
-        
-        # Create the zip archive
-        with zipfile.ZipFile(archive_path, 'w', zipfile.ZIP_DEFLATED) as zf:
-            # Add license.json first
-            if license_path.exists():
-                zf.write(license_path, "license.json")
-                if verbose:
-                    print("✓ Added license.json to archive")
-            
-            # Download and add each feed
-            success_count = 0
-            fail_count = 0
-            
-            feed_iterator = tqdm(allowed_feeds, desc="Downloading feeds") if verbose else allowed_feeds
-            
-            for feed in feed_iterator:
-                feed_name = feed['name']
-                feed_url = feed['url']
-                
-                # Determine filename from URL
-                url_filename = feed_url.split('/')[-1]
-                if not url_filename.endswith('.zip'):
-                    url_filename = f"{feed_name}.zip"
-                
-                temp_file = temp_path / url_filename
-                
-                # Download the feed
-                if download_file(feed_url, temp_file):
-                    # Add to archive
-                    archive_filename = f"feeds/{url_filename}"
-                    zf.write(temp_file, archive_filename)
-                    
-                    # Immediately delete to save space
-                    temp_file.unlink()
-                    
-                    success_count += 1
-                else:
-                    print(f"❌ Failed to download: {feed_name}")
-                    fail_count += 1
-        
+    # Download all feeds
+    downloaded_files, failed_feeds = download_all_feeds(feeds_dir, dry_run=False, verbose=verbose)
+    
+    if not downloaded_files:
+        print("❌ No feeds were downloaded successfully")
+        return None
+    
+    # Download license.json for attribution
+    license_path = feeds_dir / "license.json"
+    try:
+        response = requests.get(LICENSE_JSON_URL, timeout=30)
+        response.raise_for_status()
+        license_path.write_text(response.text)
         if verbose:
-            print(f"\n{'=' * 40}")
-            print(f"Archive created: {archive_path}")
-            print(f"Successfully archived: {success_count} feeds")
-            if fail_count > 0:
-                print(f"Failed to download: {fail_count} feeds")
-            print(f"Archive size: {archive_path.stat().st_size / (1024*1024):.2f} MB")
+            print("✓ Downloaded license.json")
+    except requests.RequestException as e:
+        print(f"⚠ Warning: Could not download license.json: {e}")
+    
+    # Create the zip archive
+    if verbose:
+        print(f"\nCreating archive: {archive_path}")
+    
+    with zipfile.ZipFile(archive_path, 'w', zipfile.ZIP_DEFLATED) as zf:
+        # Add license.json first
+        if license_path.exists():
+            zf.write(license_path, "license.json")
+        
+        # Add all downloaded feeds
+        for feed_path in tqdm(downloaded_files, desc="Adding to archive") if verbose else downloaded_files:
+            zf.write(feed_path, f"feeds/{feed_path.name}")
+    
+    if verbose:
+        print(f"\n{'=' * 40}")
+        print(f"Archive created: {archive_path}")
+        print(f"Successfully archived: {len(downloaded_files)} feeds")
+        if failed_feeds:
+            print(f"Failed to download: {len(failed_feeds)} feeds")
+        print(f"Archive size: {archive_path.stat().st_size / (1024*1024):.2f} MB")
     
     return archive_path
 
@@ -197,6 +233,12 @@ def main():
         type=Path,
         default=DEFAULT_OUTPUT_DIR,
         help="Output directory for the archive"
+    )
+    parser.add_argument(
+        "-f", "--feeds-dir",
+        type=Path,
+        default=DEFAULT_FEEDS_DIR,
+        help="Directory to store downloaded feeds"
     )
     parser.add_argument(
         "-n", "--name",
@@ -219,6 +261,7 @@ def main():
     
     result = create_archive(
         output_dir=args.output_dir,
+        feeds_dir=args.feeds_dir,
         archive_name=args.name,
         dry_run=args.dry_run,
         verbose=not args.quiet

@@ -15,7 +15,7 @@ To create a permanent historical archive of global public transit schedules for 
 *   **Goal:** Create a complete, time-stamped replica of the `https://api.transitous.org/gtfs/` directory.
 *   **Mechanism:** Efficiently download all valid GTFS feeds.
 *   **Constraint:** Must operate within the ~14GB disk limit of standard GitHub Actions runners.
-*   **Strategy:** "Stream-and-Delete" (Download -> Zip -> Delete) or efficient `wget` mirroring. *Implementation detail to be validated via research.* It probably makes no sense to put all files into a single zip file.
+*   **Strategy:** Download all feeds to local storage, then create a single zip archive. The GitHub Actions disk cleanup hack provides ~55GB of available space, sufficient for all current feeds.
 
 ### 2. License Compliance
 *   **Goal:** Reference data providers' license terms.
