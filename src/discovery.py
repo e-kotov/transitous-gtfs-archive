@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""
+Discovery module for Transitous GTFS feeds.
+Parses the directory listing to find all available feeds and their timestamps.
+"""
+
+import requests
+import urllib.parse
+import re
+from bs4 import BeautifulSoup
+from datetime import datetime
+from typing import List, Dict, Optional
+
+DIRECTORY_URL = "https://api.transitous.org/gtfs/"
+
+def fetch_directory_index(url: str = DIRECTORY_URL) -> str:
+    """
+    Fetch the directory listing HTML.
+    
+    Args:
+        url: URL of the directory listing
+        
+    Returns:
+        HTML content as string
+    """
+    response = requests.get(url, timeout=60)
+    response.raise_for_status()
+    return response.text
+
+def parse_directory_listing(html: str) -> List[Dict]:
+    """
+    Parse HTML to extract filenames and Last-Modified dates.
+    
+    Args:
+        html: HTML content of the directory listing
+        
+    Returns:
+        List of dictionaries containing 'filename' and 'last_modified' string
+    """
+    soup = BeautifulSoup(html, 'html.parser')
+    pre = soup.find('pre')
+    if not pre:
+        return []
+
+    results = []
+    # Nginx/Apache directory listing typically uses a <pre> block
+    # Each entry is an <a> tag followed by text containing date and size
+    for a in pre.find_all('a'):
+        href = a.get('href')
+        # Skip directories and parent directory link
+        if not href or href == '../' or href.endswith('/'):
+            continue
+            
+        # Only interested in GTFS zips
+        if not href.endswith('.gtfs.zip'):
+            continue
+
+        filename = urllib.parse.unquote(href)
+        
+        # The text following the <a> tag contains the date
+        # Example: 30-Dec-2025 19:56
+        next_sibling = a.next_sibling
+        last_modified = None
+        
+        if next_sibling and isinstance(next_sibling, str):
+            # Regex to match: 30-Dec-2025 19:56
+            match = re.search(r'(\d{2}-[a-zA-Z]{3}-\d{4}\s\d{2}:\d{2})', next_sibling)
+            if match:
+                last_modified = match.group(1)
+                
+        results.append({
+            'filename': filename,
+            'last_modified': last_modified
+        })
+        
+    return results
+
+def enrich_file_metadata(discovered_files: List[Dict], license_data: List[Dict]) -> List[Dict]:
+    """
+    Join discovered files with license.json metadata.
+    
+    Args:
+        discovered_files: List of discovered file dicts from parse_directory_listing
+        license_data: List of feed dicts from license.json
+        
+    Returns:
+        Enriched list of feed metadata dictionaries
+    """
+    # Create a lookup for license data by filename
+    license_lookup = {f.get('filename'): f for f in license_data if f.get('filename')}
+    
+    enriched_results = []
+    for discovered in discovered_files:
+        filename = discovered['filename']
+        last_modified = discovered['last_modified']
+        
+        if filename in license_lookup:
+            # Merge discovered date into license metadata
+            meta = license_lookup[filename].copy()
+            meta['source_last_modified'] = last_modified
+            meta['metadata_source'] = 'license_and_directory'
+            enriched_results.append(meta)
+        else:
+            # File exists in directory but not in license.json
+            # Create a minimal entry
+            meta = {
+                'name': filename.replace('.gtfs.zip', ''),
+                'filename': filename,
+                'url': f"{DIRECTORY_URL}{urllib.parse.quote(filename)}",
+                'source_last_modified': last_modified,
+                'metadata_source': 'directory_only',
+                # Basic country code extraction from filename (e.g. 'at_Linz' -> 'at')
+                'country_code': filename.split('_')[0].split('-')[0] if '_' in filename else 'misc'
+            }
+            enriched_results.append(meta)
+            
+    return enriched_results
+
+if __name__ == "__main__":
+    # Simple test
+    print("Fetching directory index...")
+    html = fetch_directory_index()
+    print("Parsing directory listing...")
+    files = parse_directory_listing(html)
+    print(f"Found {len(files)} files.")
+    for f in files[:5]:
+        print(f"  {f['filename']}: {f['last_modified']}")

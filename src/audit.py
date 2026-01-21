@@ -14,22 +14,10 @@ TRANSITOUS_BASE_URL = "https://api.transitous.org"
 LICENSE_JSON_URL = f"{TRANSITOUS_BASE_URL}/gtfs/license.json"
 GTFS_BASE_URL = f"{TRANSITOUS_BASE_URL}/gtfs/"
 
-# Allow-list of SPDX identifiers for redistribution
-# These are strictly open licenses that permit redistribution
-ALLOWED_LICENSES = {
-    "CC0-1.0",
-    "CC-BY-1.0",
-    "CC-BY-2.5",
-    "CC-BY-3.0",
-    "CC-BY-4.0",
-    "CC-BY-SA-4.0",
-    "ODbL-1.0",
-    "ODC-By-1.0",
-    "OGL-UK-3.0",
-    "MIT",
-    "etalab-2.0",
-    "NLOD-1.0"
-}
+# We no longer filter by license for archival. 
+# All feeds found in Transitous are archived to preserve historical data.
+# License information is preserved for attribution.
+
 
 
 def fetch_license_json(url: str = LICENSE_JSON_URL) -> List[Dict[str, Any]]:
@@ -53,16 +41,14 @@ def fetch_license_json(url: str = LICENSE_JSON_URL) -> List[Dict[str, Any]]:
 
 def get_allowed_feeds(
     license_data: Optional[List[Dict[str, Any]]] = None,
-    exclude_restricted: bool = True
+    exclude_restricted: bool = False
 ) -> List[Dict[str, Any]]:
     """
-    Get list of feeds that are allowed for redistribution.
-    
-    Filters feeds based on license terms.
+    Get list of feeds from Transitous.
     
     Args:
         license_data: Pre-fetched license.json list, or None to fetch
-        exclude_restricted: If True, only include feeds with allow-listed licenses
+        exclude_restricted: [DEPRECATED] No longer used as we archive all feeds.
         
     Returns:
         List of feed dictionaries with 'name', 'url', and 'license' keys
@@ -79,25 +65,23 @@ def get_allowed_feeds(
         feed_url = feed.get("source") or feed.get("url") or ""
         spdx_id = feed.get("spdx_license_identifier", "")
         
-        # Determine if redistribution is allowed
+        # We archive all feeds regardless of license
         can_redistribute = True
-        
-        if exclude_restricted:
-            if spdx_id not in ALLOWED_LICENSES:
-                can_redistribute = False
         
         # Ensure we have a valid URL
         if can_redistribute and feed_url:
-            feed_data = {
+            # Start with all original data to preserve metadata for templates
+            feed_data = feed.copy()
+            
+            # Add/Overwrite normalized fields used by archive script
+            feed_data.update({
                 "name": feed_name,
-                "url": feed_url,
-                "license": {"type": spdx_id},
-                # Extra metadata for easier filtering
-                "country_code": feed.get("country_code"),
-                "region_name": feed.get("region_name"),
-                "filename": feed.get("filename"), # Preferred filename from Transitous
-                "operators": feed.get("operators", [])
-            }
+                "url": feed_url, # Normalized URL for downloader
+                "license": {"type": spdx_id}, # Normalized license object for report
+                # Ensure filename is preserved if present
+                "filename": feed.get("filename"),
+            })
+            
             allowed_feeds.append(feed_data)
     
     return allowed_feeds
@@ -120,14 +104,13 @@ def generate_feed_report(license_data: Optional[List[Dict[str, Any]]] = None) ->
     
     report = [
         "=" * 60,
-        "TRANSITOUS GTFS FEED LICENSE REPORT",
+        "TRANSITOUS GTFS FEED ARCHIVE REPORT",
         "=" * 60,
-        f"Total feeds: {len(license_data)}",
-        f"Allowed for redistribution: {len(allowed)}",
-        f"Restricted/Unknown: {len(license_data) - len(allowed)}",
+        f"Total feeds discovered: {len(license_data)}",
+        f"Feeds prepared for archival: {len(allowed)}",
         "=" * 60,
         "",
-        "ALLOWED FEEDS:",
+        "FEEDS LIST:",
         "-" * 40,
     ]
     

@@ -1,0 +1,69 @@
+<!--
+SPDX-FileCopyrightText: 2026 Transitous Community
+SPDX-License-Identifier: CC0-1.0
+-->
+
+# Sources
+
+Transitous uses data from public sources in the GTFS file format.
+
+We process the data to make sure it is syntactically and (mostly) semantically correct, and make the resulting GTFS files available for use again.
+
+If necessary, we remove parts of the data from a source if it overlaps with a better source.
+Therefore the processed version does not necessarily cover the same area as the original. Only use it in combination with the other files for the region.
+
+Data from [OpenStreetMap](http://www.openstreetmap.org/copyright) is used directly and indirectly for street routing, geocoding, map tiles and stops and lines metadata.
+
+---
+
+{%- for country in countries %}
+
+
+## {{ country.name }}
+
+  {%- for subdiv in country.subdivisions %}
+    {%- if subdiv.name %}
+
+
+### {{ subdiv.name }}
+    {%- endif %}
+
+    {%- for feed_group in subdiv.feed_groups %}
+
+#### {{ feed_group.name }}
+
+      {%- for feed in feed_group.feeds %}
+Data from [{{ feed.source_host }}]({{ feed.source }}) is used
+{%- if feed.license_url or feed.spdx_license_identifier %}
+ under
+  {%- if feed.license_url %}
+ [these conditions]({{ feed.license_url }})
+  {%- else %}
+ [{{ feed.spdx_license_identifier }}](https://spdx.org/licenses/{{ feed.spdx_license_identifier }}.html)
+  {%- endif %}
+{%- else %}
+ (License: Unknown)
+{%- endif %}
+ for the following operators:
+
+{{ feed.operators|join(", ") }}
+
+{%- if feed.publisher and feed.publisher.name and feed.publisher.url %}
+It is published by [{{ feed.publisher.name }}]({{ feed.publisher.url }}).
+{%- endif %}
+
+{%- if feed.attributions %}
+It contains information under copyright of
+  {%- for attribution in feed.attributions %}
+    {%- if attribution.url and attribution.name %}
+ [{{ attribution.name }}]({{ attribution.url }}){{ "," if not loop.last else "." }}
+    {%- endif %}
+  {%- endfor %}
+{%- endif %}
+
+- [Original File]({{ feed.source }})
+- [Processed File](https://api.transitous.org/gtfs/{{ feed.filename }})
+      {%- endfor %}
+    {%- endfor %}
+  {%- endfor %}
+{%- endfor %}

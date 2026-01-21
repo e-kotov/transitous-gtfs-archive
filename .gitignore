@@ -9,4 +9,7 @@ venv/
 
 # Project
 output/
+dist/
 .env
+.sync/
+.venv/

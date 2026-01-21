@@ -1,0 +1,69 @@
+title: "Transitous GTFS Archive {version}"
+upload_type: "dataset"
+
+description: |
+  <p>Historical archive of GTFS public transit schedules from the 
+  <a href="https://transitous.org">Transitous Project</a>.</p>
+  
+  <h3>Contents</h3>
+  <p>This archive contains a snapshot of GTFS feeds from public transit providers
+  worldwide, processed and validated by the Transitous community.</p>
+  
+  <h3>Licensing and Attribution</h3>
+  <p><strong>Important:</strong> This dataset is an aggregation of feeds with different open data licenses. 
+  Individual feeds retain their original licenses as distributed by the data providers.</p>
+  
+  <p>For detailed license information for each feed, consult the bundled:</p>
+  <ul>
+      <li><code>01_LICENSE.md</code> - Human-readable license summary and attribution</li>
+      <li><code>01_license.json</code> - Full machine-readable license details</li>
+      <li><code>catalog.csv</code> - Machine-readable catalog with SPDX identifiers</li>
+  </ul>
+  
+  <p>Valid licenses found in this archive include:</p>
+  <ul>
+      <li>etalab-2.0 (Etalab Open License)</li>
+      <li>ODbL-1.0 (Open Database License)</li>
+      <li>CC-BY-4.0 (Creative Commons Attribution 4.0)</li>
+      <li>CC0-1.0 (Public Domain Dedication)</li>
+      <li>MIT (MIT License)</li>
+      <li>CC-BY-SA-4.0 (Creative Commons Attribution Share-Alike 4.0)</li>
+      <li>CC-BY-3.0 (Creative Commons Attribution 3.0)</li>
+  </ul>
+  
+  <p>Please refer to <code>01_license.json</code> for the specific license applicable to each file.</p>
+
+access_right: "open"
+license: "other-at"
+license_title: "Mixed licenses - see license.json"
+
+creators:
+  - name: "Transitous Project"
+    type: "organization"
+
+contributors:
+  - name: "Kotov, Egor"
+    type: "Person"
+    role: "DataCollector"
+    orcid: "0000-0001-6690-5345"
+  
+  - name: "Transitous Maintainers and Contributors"
+    type: "Other" 
+    role: "DataCurator"
+
+keywords:
+  - "public transport"
+  - "GTFS"
+  - "transit"
+  - "open data"
+  - "archive"
+  - "timetables"
+  - "transitous"
+
+related_identifiers:
+  - relation: "isDocumentedBy"
+    identifier: "https://transitous.org"
+    resource_type: "other"
+  - relation: "isDerivedFrom"
+    identifier: "https://github.com/public-transport/transitous"
+    resource_type: "software"

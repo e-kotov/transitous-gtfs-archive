@@ -209,11 +209,41 @@ def upload_directory(
     
     # Set creators
     dep.metadata.creators.clear()
-    for creator in metadata["creators"]:
-        dep.metadata.creators.add(creator["name"])
+    for creator in metadata.get("creators", []):
+        dep.metadata.creators.add(
+            name=creator["name"],
+            affiliation=creator.get("affiliation"),
+            orcid=creator.get("orcid"),
+            gnd=creator.get("gnd")
+        )
     
+    # Set contributors
+    if "contributors" in metadata:
+        dep.metadata.contributors.clear()
+        for contributor in metadata["contributors"]:
+            # Map YAML 'role' to Zenodo 'type'
+            # YAML 'type' (Person/Organization) is currently unused by Zenodo API v1
+            dep.metadata.contributors.add(
+                type=contributor["role"],
+                name=contributor["name"],
+                affiliation=contributor.get("affiliation"),
+                orcid=contributor.get("orcid"),
+                gnd=contributor.get("gnd")
+            )
+
+    # Set related identifiers
+    if "related_identifiers" in metadata:
+        dep.metadata.related_identifiers.clear()
+        for related in metadata["related_identifiers"]:
+            dep.metadata.related_identifiers.add(
+                identifier=related["identifier"],
+                relation=related["relation"],
+                resource_type=related["resource_type"]
+            )
+
     # Set keywords
-    for kw in metadata["keywords"]:
+    dep.metadata.keywords.clear()
+    for kw in metadata.get("keywords", []):
         dep.metadata.keywords.add(kw)
     
     # Update the deposition with metadata
@@ -250,6 +280,9 @@ def upload_directory(
 
 def main():
     """CLI entry point."""
+    from dotenv import load_dotenv
+    load_dotenv()
+    
     parser = argparse.ArgumentParser(
         description="Upload GTFS files directory to Zenodo"
     )
@@ -295,6 +328,9 @@ def main():
         env_concept_id = os.environ.get("ZENODO_CONCEPT_ID")
         if env_concept_id:
             concept_id = int(env_concept_id)
+            
+    if not args.quiet:
+        pass
     
     try:
         result = upload_directory(

@@ -9,8 +9,7 @@ title: "Transitous GTFS Archive - {version}"
 description: |
   A snapshot of GTFS (General Transit Feed Specification) data from Transitous 
   (https://transitous.org/). This archive contains public transit schedule data 
-  from multiple transit agencies worldwide, filtered to include only feeds with 
-  open licenses that permit redistribution.
+  from multiple transit agencies worldwide.
   
   This dataset is automatically generated and published for research purposes, 
   enabling longitudinal accessibility analysis of public transit systems.

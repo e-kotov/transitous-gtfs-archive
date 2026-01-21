@@ -16,15 +16,18 @@ help() {
     echo "  --country CODE    Filter by Country Code (e.g. DE)"
     echo "  --region NAME     Filter by Region Name"
     echo "  --all             Download all feeds"
+    echo "  --sandbox         Use Zenodo Sandbox"
     exit 1
 }
 
+SANDBOX=0
 while [[ "$#" -gt 0 ]]; do
     case $1 in
         --record-id) RECORD_ID="$2"; shift ;;
         --country) COUNTRY="$2"; shift ;;
         --region) REGION="$2"; shift ;;
         --all) DO_DOWNLOAD=1 ;;
+        --sandbox) SANDBOX=1 ;;
         *) echo "Unknown parameter: $1"; help ;;
     esac
     shift
@@ -59,25 +62,38 @@ if [ -n "$REGION" ]; then
     FILTER="$FILTER | select(.region_name | contains(\"$REGION\"))"
 fi
 
-# Extract filenames
-FILES=$(jq -r "$FILTER | .archive_filename" "$CATALOG")
-
-count=$(echo "$FILES" | wc -w)
-echo "Found matching feeds: $count"
+# Extract shard and filename as tab-separated values
+PAIRS=$(jq -r "$FILTER | \"\(.shard_file)\t\(.archive_filename)\"" "$CATALOG")
 
 if [ -z "$RECORD_ID" ]; then
     echo "No --record-id provided. Listing files only:"
-    echo "$FILES"
+    echo "$PAIRS" | awk '{print " - " $2 " (in " $1 ")"}'
     echo ""
     echo "To download, provide --record-id <ID>"
     exit 0
 fi
 
+BASE_URL="https://zenodo.org"
+if [ "$SANDBOX" -eq 1 ]; then
+    BASE_URL="https://sandbox.zenodo.org"
+fi
+
 mkdir -p transitous_feeds
 
-for file in $FILES; do
-    if [ "$file" == "null" ]; then continue; fi
-    url="https://zenodo.org/records/$RECORD_ID/files/$file?download=1"
-    echo "Downloading $file..."
-    curl -L -o "transitous_feeds/$file" "$url"
+echo "$PAIRS" | while IFS=$'\t' read -r shard file; do
+    if [ "$shard" == "null" ] || [ "$file" == "null" ]; then continue; fi
+    
+    # Download shard if it doesn't exist
+    if [ ! -f "$shard" ]; then
+        echo "📥 Downloading shard $shard from Zenodo..."
+        url="$BASE_URL/records/$RECORD_ID/files/$shard?download=1"
+        curl -L -o "$shard" "$url"
+    fi
+    
+    if [ -f "$shard" ]; then
+        echo "📂 Extracting $file from $shard..."
+        unzip -o -j "$shard" "$file" -d transitous_feeds
+    else
+        echo "❌ Shard $shard not found, skipping $file"
+    fi
 done

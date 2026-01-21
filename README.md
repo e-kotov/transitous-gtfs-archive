@@ -13,8 +13,8 @@ While OSM provides excellent historical snapshots, public transit schedules (GTF
 
 ### The Solution
 This project follows the **[Bus Open Data Service Zenodo Strategy](https://zenodo.org/records/14779119)**. It creates a "never wrong" open archive by:
-1.  Mirroring the community-driven [Transitous API](https://api.transitous.org/gtfs/).
-2.  Preserving the `license.json` to ensure proper attribution.
+1.  Mirroring the community-driven [Transitous API](https://api.transitous.org/gtfs/) directory (100% coverage).
+2.  Preserving the `license.json` metadata for attribution.
 3.  Publishing to **Zenodo** (CERN) for permanent DOI minting and academic citation.
 
 ---
@@ -29,7 +29,7 @@ Once merged, we should revert to the official package.
 
 GitHub Actions is set up to run automatically on schedule (daily).
 1.  **Trigger:** GitHub Actions (Cron Schedule).
-2.  **Fetch:** Download GTFS feeds from `https://api.transitous.org/gtfs/`.
+2.  **Fetch:** Download GTFS feeds from `https://api.transitous.org/gtfs/` (Directory-based discovery).
 3.  **Package:** Bundle feeds + License Metadata + Readme.
 4.  **Publish:** Upload as a new version to the Zenodo Dataset.
 
@@ -37,16 +37,16 @@ GitHub Actions is set up to run automatically on schedule (daily).
 *   **Disk Space:** The dataset is ~10GB. The GitHub Actions disk cleanup hack provides ~55GB of available space on standard runners.
     *   *Strategy:* Download all feeds to local storage, then upload them individually to Zenodo. Individual file uploads ensure we don't hit zipping disk limits and provide better granularity for the archive.
 *   **Licensing:** Data is aggregated from various sources.
-    *   *Strategy:* The archive includes the original `license.json`. Feeds marked as "No Redistribution" in their source metadata are filtered out during the download phase.
+    *   *Strategy:* The archive includes the original `license.json` to ensure proper attribution. We archive all feeds discovered in Transitous to preserve historical data. Individal license terms apply.
 
 ---
 
 ## 🛠️ Development Roadmap (Conductor Instructions)
 
 ### Phase 1: Research & Validation (Pre-Code)
-*   [x] **License Audit Script:** Create a script to parse `https://api.transitous.org/gtfs/license.json`.
-    *   *Task:* specific check for keywords: "no redistribution", "non-commercial", "private".
-    *   *Output:* A "blocklist" of feed IDs to exclude from the archive.
+*   [x] **Audit Script:** Create a script to parse `https://api.transitous.org/gtfs/license.json`.
+    *   *Task:* Verify that all feeds are accounted for in the metadata.
+    *   *Output:* A catalog of all feeds including their license metadata.
 *   [x] **Storage Logic PoC:** Create a small test script that verifies `zipfile` can append to an archive while deleting the source file, ensuring disk usage remains flat.
 
 ### Phase 2: Project Scaffolding
@@ -55,7 +55,7 @@ GitHub Actions is set up to run automatically on schedule (daily).
 
 ### Phase 3: The "Smart" Downloader (`src/archive.py`)
 *   [x] Implement `FeedArchiver` class.
-*   [x] **Step A:** Fetch `license.json`. Parse for valid/allowed feeds.
+*   [x] **Step A:** Fetch `license.json`. Parse for all available feeds.
 *   [x] **Step B (The Loop):**
     *   Download Feed X via `wget` or `requests`.
     *   Verify integrity (size > 0).
@@ -106,10 +106,110 @@ This project uses **[uv](https://github.com/astral-sh/uv)** for fast Python pack
     uv run pytest tests/
     ```
 
-4.  **Dry Run (Archive Only)**:
-    ```bash
-    uv run python -m src.archive --dry-run
-    ```
+---
+
+## 📜 Scripts Reference
+
+### Core Scripts (`src/`)
+
+| Script | Purpose |
+|--------|---------|
+| `archive.py` | Main archiver. Downloads GTFS feeds, bundles into shards, generates Data Package. |
+| `audit.py` | Parses `license.json` and filters feeds (imported by `archive.py`). |
+| `zenodo_upload.py` | Uploads archive directory to Zenodo with versioning support. |
+
+### Download Scripts (Bundled with Archive)
+
+These scripts are included in the published archive for end-users:
+
+| Script | Language | Purpose |
+|--------|----------|---------|
+| `download_data.py` | Python | Cross-platform downloader with progress bar |
+| `download_data.sh` | Bash | Unix shell script |
+| `download_data.ps1` | PowerShell | Windows-native script |
+| `download_data.R` | R | For researchers using R |
+
+### Experiments (`experiments/`)
+
+| Script | Purpose |
+|--------|---------|
+| `benchmark_hashing.py` | Benchmarks MD5 vs SHA-256 performance |
+| `test_zenodo_flow.sh` | End-to-end test of Zenodo versioning (Sandbox) |
+
+---
+
+## 🚀 Usage
+
+### Download Feeds (Dry Run)
+```bash
+uv run python -m src.archive --dry-run
+```
+
+### Download Feeds (Full)
+```bash
+uv run python -m src.archive -o dist/archive
+```
+
+### Download Specific Country
+```bash
+uv run python -m src.archive -o dist/test --country LI
+```
+
+### Download Specific Shard (Targeted)
+```bash
+uv run python -m src.archive -o dist/archive --shard feeds_abc.zip
+```
+
+### Upload to Zenodo (Sandbox)
+```bash
+# Token is loaded from .env automatically
+uv run python src/zenodo_upload.py dist/archive --sandbox --publish
+```
+
+### Upload New Version (Production)
+```bash
+export ZENODO_CONCEPT_ID=12345  # Your concept DOI ID
+uv run python src/zenodo_upload.py dist/archive --publish
+```
+
+---
+
+## 🔧 CLI Reference
+
+### `src/archive.py`
+```
+-o, --output-dir  Output directory (default: dist/archive)
+-l, --limit       Limit number of feeds (for testing)
+-c, --country     Filter by country code (e.g. LI, DE, US)
+-s, --shard       Filter by shard filename (e.g. feeds_abc.zip)
+--dry-run         Print what would be done without downloading
+-q, --quiet       Suppress progress output
+```
+
+### `src/zenodo_upload.py`
+```
+<directory>       Directory containing files to upload (required)
+--concept-id      Existing concept ID for versioning
+--sandbox         Use sandbox.zenodo.org for testing
+--publish         Publish immediately (otherwise saves as draft)
+-q, --quiet       Suppress progress output
+```
+
+---
+
+## 🔐 Environment Variables
+
+Create a `.env` file in the project root:
+
+```env
+ZENODO_TOKEN=your_api_token_here
+ZENODO_SANDBOX=true  # Optional: use Sandbox by default
+ZENODO_CONCEPT_ID=428108  # Optional: default concept for versioning
+```
+
+The scripts automatically load these via `python-dotenv`.
+
+---
 
 ### Zenodo Integration Testing
 To test uploads without affecting the production dataset, use the Zenodo Sandbox.
@@ -118,20 +218,12 @@ To test uploads without affecting the production dataset, use the Zenodo Sandbox
     *   Go to [sandbox.zenodo.org/account/settings/applications/tokens/new/](https://sandbox.zenodo.org/account/settings/applications/tokens/new/).
     *   Create a token with `deposit:write` and `deposit:actions` scopes.
 
-2.  **Run with Sandbox**:
+2.  **Run Test Script**:
     ```bash
-    # Set environment variables
-    export ZENODO_TOKEN="your_sandbox_token"
-    export ZENODO_SANDBOX="true"
-
-    # Download feeds to ./output/feeds
-    uv run python -m src.archive --output-dir ./output/feeds
-
-    # Upload to Zenodo Sandbox
-    uv run python -m src.zenodo_upload ./output/feeds
+    ./experiments/test_zenodo_flow.sh
     ```
+    This will create V1, then V2, and verify versioning works.
 
----
 
 
 # Preview of content of https://api.transitous.org/gtfs/

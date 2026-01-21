@@ -2,19 +2,21 @@
 
 **Snapshot Date:** {{ snapshot_date }}
 **Total Feeds:** {{ feed_count }}
+**Total Size:** {{ total_size }}
 
 ## About This Dataset
 This is a snapshot of GTFS (General Transit Feed Specification) data from [Transitous](https://transitous.org/). 
-It contains public transit schedule data from multiple transit agencies worldwide, filtered to include only feeds with open licenses that permit redistribution.
+It contains public transit schedule data from multiple transit agencies worldwide.
 
 ## Files
 - `00_README.md`: This file.
-- `01_catalog.json`: Index of all feeds with metadata (Country, Region, Agency).
+- `01_LICENSE.md`: Detailed license attribution for each feed (visual snapshot).
+- `01_license.json`: Raw machine-readable license data from Transitous.
+- `02_catalog.json`: Index of all downloaded feeds with metadata.
 - `download_data.py`: Helper script to filter and download feeds from this archive (Python).
 - `download_data.sh`: Helper script (Bash/Linux/macOS).
 - `download_data.ps1`: Helper script (Windows PowerShell).
 - `download_data.R`: Helper script (R).
-- `license.json`: Detailed license information for each feed.
 - `*.zip`: Individual GTFS feeds.
 
 ## Usage

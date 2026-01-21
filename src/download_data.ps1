@@ -13,7 +13,8 @@ param (
     [string]$Country,
     [string]$Region,
     [string]$RecordId,
-    [switch]$List
+    [switch]$List,
+    [switch]$Sandbox
 )
 
 $CatalogFile = "01_catalog.json"
@@ -44,11 +45,43 @@ if ($List -or -not $RecordId) {
 
 New-Item -ItemType Directory -Force -Path "transitous_feeds" | Out-Null
 
+$BaseUrl = if ($Sandbox) { "https://sandbox.zenodo.org" } else { "https://zenodo.org" }
+
+# Load assembly for zip extraction
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+
 foreach ($feed in $feeds) {
     if (-not $feed.archive_filename) { continue }
-    $url = "https://zenodo.org/records/$RecordId/files/$($feed.archive_filename)?download=1"
+    
+    $shard = $feed.shard_file
     $dest = Join-Path "transitous_feeds" $feed.archive_filename
     
-    Write-Host "Downloading $($feed.archive_filename)..."
-    Invoke-WebRequest -Uri $url -OutFile $dest
+    if (Test-Path $dest) {
+        Write-Host "Skipping $($feed.archive_filename) (exists)"
+        continue
+    }
+
+    if ($shard -and $RecordId) {
+        if (-not (Test-Path $shard)) {
+            $url = "$BaseUrl/records/$RecordId/files/$shard?download=1"
+            Write-Host "📥 Downloading shard $shard from Zenodo..."
+            Invoke-WebRequest -Uri $url -OutFile $shard
+        }
+
+        if (Test-Path $shard) {
+            Write-Host "📂 Extracting $($feed.archive_filename) from $shard..."
+            $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $shard).Path)
+            $entry = $zip.GetEntry($feed.archive_filename)
+            if ($entry) {
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Resolve-Path $dest -ErrorAction SilentlyContinue).Path ?? $dest, $true)
+            } else {
+                Write-Error "Could not find $($feed.archive_filename) in $shard"
+            }
+            $zip.Dispose()
+        }
+    } else {
+        # Fallback to source URL if no shard or record ID
+        Write-Host "🌐 Downloading $($feed.archive_filename) from source..."
+        Invoke-WebRequest -Uri $feed.url -OutFile $dest
+    }
 }

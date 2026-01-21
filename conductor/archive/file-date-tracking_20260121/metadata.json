@@ -1,0 +1,8 @@
+{
+  "track_id": "file-date-tracking_20260121",
+  "type": "feature",
+  "status": "new",
+  "created_at": "2026-01-21T13:48:46+01:00",
+  "updated_at": "2026-01-21T13:48:46+01:00",
+  "description": "Capture last-modified dates from server and use directory listing as ground truth"
+}

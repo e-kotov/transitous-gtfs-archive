@@ -16,6 +16,7 @@ import json
 import os
 import sys
 import requests
+import zipfile
 from pathlib import Path
 from typing import List, Dict, Any
 
@@ -72,6 +73,7 @@ def main():
     parser.add_argument("--list", action="store_true", help="List available feeds matching filters")
     parser.add_argument("--download", action="store_true", help="Download matching feeds")
     parser.add_argument("--record-id", help="Zenodo Record ID (optional, for remote download)")
+    parser.add_argument("--sandbox", action="store_true", help="Use Zenodo Sandbox instead of production")
     
     args = parser.parse_args()
     
@@ -86,14 +88,19 @@ def main():
             
     if args.download:
         if not args.record_id:
-            logger.info("No Zenodo Record ID provided. Using original source URLs from Transitous.")
+            print("No Zenodo Record ID provided. Using original source URLs from Transitous.")
             print("To download from Zenodo Archive, provide --record-id <ID>")
         
         output_dir = Path("transitous_feeds")
         output_dir.mkdir(exist_ok=True)
         
+        # Cache for downloaded shards to avoid re-downloading
+        downloaded_shards = set()
+        
         for feed in filtered:
             filename = feed.get('archive_filename')
+            shard_file = feed.get('shard_file')
+            
             if not filename:
                 continue
                 
@@ -101,27 +108,49 @@ def main():
             if dest.exists():
                 print(f"Skipping {filename} (exists)")
                 continue
-                
-            url = feed['url'] # Default to source
-            if args.record_id:
-                # https://zenodo.org/records/1234/files/filename?download=1
-                # Sandbox: https://sandbox.zenodo.org/records/...
-                base = "https://zenodo.org"
-                # Check if it looks like a sandbox ID (usually smaller? no).
-                # Let's add --sandbox flag or assume production?
-                # User can just provide full base url if they want?
-                # Let's keep it simple: Production Zenodo default.
-                url = f"{base}/records/{args.record_id}/files/{filename}?download=1"
             
-            print(f"Downloading {filename}...")
-            try:
-                r = requests.get(url, stream=True)
-                r.raise_for_status()
-                with open(dest, 'wb') as f:
-                    for chunk in r.iter_content(chunk_size=8192):
-                        f.write(chunk)
-            except Exception as e:
-                print(f"❌ Error downloading {filename}: {e}")
+            if args.record_id and shard_file:
+                # 1. Download shard from Zenodo if needed
+                shard_dest = Path(shard_file)
+                if not shard_dest.exists() and shard_file not in downloaded_shards:
+                    base = "https://sandbox.zenodo.org" if args.sandbox else "https://zenodo.org"
+                    url = f"{base}/records/{args.record_id}/files/{shard_file}?download=1"
+                    
+                    print(f"📥 Downloading shard {shard_file} from Zenodo...")
+                    try:
+                        r = requests.get(url, stream=True)
+                        r.raise_for_status()
+                        with open(shard_dest, 'wb') as f:
+                            for chunk in r.iter_content(chunk_size=1024*1024):
+                                f.write(chunk)
+                        downloaded_shards.add(shard_file)
+                    except Exception as e:
+                        print(f"❌ Error downloading shard {shard_file}: {e}")
+                        continue
+                
+                # 2. Extract feed from shard
+                if shard_dest.exists():
+                    print(f"📂 Extracting {filename} from {shard_file}...")
+                    try:
+                        with zipfile.ZipFile(shard_dest, 'r') as zf:
+                            zf.extract(filename, path=output_dir)
+                    except Exception as e:
+                        print(f"❌ Error extracting {filename}: {e}")
+                else:
+                    print(f"❌ Cannot extract {filename}: shard {shard_file} missing.")
+
+            else:
+                # Download directly from source
+                url = feed['url']
+                print(f"🌐 Downloading {filename} from source...")
+                try:
+                    r = requests.get(url, stream=True)
+                    r.raise_for_status()
+                    with open(dest, 'wb') as f:
+                        for chunk in r.iter_content(chunk_size=8192):
+                            f.write(chunk)
+                except Exception as e:
+                    print(f"❌ Error downloading {filename}: {e}")
 
 
 if __name__ == "__main__":

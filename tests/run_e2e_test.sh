@@ -33,7 +33,14 @@ echo "============================================================"
 echo "STEP 2: Uploading v1 to Zenodo Sandbox"
 echo "============================================================"
 # We use --publish to get a real DOI and enable versioning
-UPLOAD_OUT_V1=$(uv run python -m src.zenodo_upload "$TEST_DIR/v1" --sandbox --publish)
+# Redirect stdout to temp file so we can see stderr (progress) and capture output
+uv run python -m src.zenodo_upload "$TEST_DIR/v1" --sandbox --publish > /tmp/upload_v1.out
+if [ $? -ne 0 ]; then
+    echo "❌ Upload v1 Failed!"
+    cat /tmp/upload_v1.out
+    exit 1
+fi
+UPLOAD_OUT_V1=$(cat /tmp/upload_v1.out)
 echo "$UPLOAD_OUT_V1"
 
 # Extract Concept ID
@@ -65,7 +72,13 @@ echo ""
 echo "============================================================"
 echo "STEP 4: Uploading v2 to Zenodo Sandbox"
 echo "============================================================"
-UPLOAD_OUT_V2=$(uv run python -m src.zenodo_upload "$TEST_DIR/v2" --sandbox --publish --concept-id "$CONCEPT_ID")
+uv run python -m src.zenodo_upload "$TEST_DIR/v2" --sandbox --publish --concept-id "$CONCEPT_ID" > /tmp/upload_v2.out
+if [ $? -ne 0 ]; then
+    echo "❌ Upload v2 Failed!"
+    cat /tmp/upload_v2.out
+    exit 1
+fi
+UPLOAD_OUT_V2=$(cat /tmp/upload_v2.out)
 echo "$UPLOAD_OUT_V2"
 
 echo ""
@@ -78,3 +91,10 @@ V2_ID=$(echo "$UPLOAD_OUT_V2" | grep "Deposition ID:" | awk '{print $3}')
 echo "v1: https://sandbox.zenodo.org/records/$V1_ID"
 echo "v2: https://sandbox.zenodo.org/records/$V2_ID"
 echo "Concept: https://sandbox.zenodo.org/records/$CONCEPT_ID"
+
+# Save to result file for verification
+echo "v1: https://sandbox.zenodo.org/records/$V1_ID" > e2e_result.txt
+echo "v2: https://sandbox.zenodo.org/records/$V2_ID" >> e2e_result.txt
+echo "Concept: https://sandbox.zenodo.org/records/$CONCEPT_ID" >> e2e_result.txt
+echo "--- LICENSE HEAD ---" >> e2e_result.txt
+head -n 20 "$TEST_DIR/v1/01_LICENSE.md" >> e2e_result.txt
