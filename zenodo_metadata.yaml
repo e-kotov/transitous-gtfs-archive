@@ -46,21 +46,17 @@ description: |
 
 access_right: "open"
 license: "other-at"
-license_title: "Mixed licenses - see catalog.csv"
 
 creators:
   - name: "Transitous Project"
-    type: "organization"
     affiliation: "Transitous Project"
 
 contributors:
   - name: "Kotov, Egor"
-    type: "Person"
     role: "DataCollector"
     orcid: "0000-0001-6690-5345"
   
   - name: "Transitous Maintainers and Contributors"
-    type: "Other" 
     role: "DataCurator"
 
 keywords:

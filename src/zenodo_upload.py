@@ -206,6 +206,7 @@ def upload_directory(
     dep.metadata.upload_type = metadata["upload_type"]
     dep.metadata.access_right.set_open(metadata["license"])
     dep.metadata.version = version  # Set version field for Zenodo
+    dep.metadata.publication_date = version # Set publication date
     
     # Set creators
     dep.metadata.creators.clear()
