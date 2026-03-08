@@ -7,6 +7,7 @@
 | [feed-checksums_20260120](archive/feed-checksums_20260120/index.md) | Individual Feed Checksums | 🟢 Completed |
 | [license-snapshot_20260120](archive/license-snapshot_20260120/plan.md) | License Snapshot & Attribution | 🟢 Completed |
 | [zenodo-release-test_20260120](archive/zenodo-release-test_20260120/) | Zenodo Release Flow Test (Sandbox) | 🟢 Completed |
+| [ux-polish-standards_20260308](archive/ux-polish-standards_20260308/index.md) | UX Polish & Standard Compliance | 🟢 Completed |
 
 ---
 
@@ -15,6 +16,5 @@
 
 ---
 
-- [x] **Track: UX Polish & Standard Compliance**
-*Link: [./archive/ux-polish-standards_20260308/](./archive/ux-polish-standards_20260308/)*
+
 
