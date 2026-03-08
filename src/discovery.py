@@ -99,14 +99,22 @@ def enrich_file_metadata(discovered_files: List[Dict], license_data: List[Dict])
             meta = license_lookup[filename].copy()
             meta['source_last_modified'] = last_modified
             meta['metadata_source'] = 'license_and_directory'
+            
+            # CRITICAL: Always use the Transitous mirror URL for the download phase
+            # Preserve the original source URL in another field if needed for cataloging
+            meta['source_url'] = meta.get('url') # Keep the original for catalog
+            meta['url'] = f"{DIRECTORY_URL}{urllib.parse.quote(filename)}"
+            
             enriched_results.append(meta)
         else:
             # File exists in directory but not in license.json
             # Create a minimal entry
+            mirror_url = f"{DIRECTORY_URL}{urllib.parse.quote(filename)}"
             meta = {
                 'name': filename.replace('.gtfs.zip', ''),
                 'filename': filename,
-                'url': f"{DIRECTORY_URL}{urllib.parse.quote(filename)}",
+                'url': mirror_url,
+                'source_url': mirror_url, # Fallback if no license data
                 'source_last_modified': last_modified,
                 'metadata_source': 'directory_only',
                 # Basic country code extraction from filename (e.g. 'at_Linz' -> 'at')

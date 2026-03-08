@@ -219,11 +219,11 @@ def generate_datapackage_json(path: Path, feeds: list, shards: list, base_dir: P
     }
     
     # Build resources list (v2.0 uses 'type' instead of deprecated 'profile')
-    catalog_path = base_dir / "catalog.csv"
+    catalog_path = base_dir / "02_catalog.csv"
     resources = [
         {
             "name": "catalog",
-            "path": "catalog.csv",
+            "path": "02_catalog.csv",
             "type": "table",
             "schema": catalog_schema,
             "description": "Index of all GTFS feeds in this archive with checksums and metadata",
@@ -581,14 +581,14 @@ def download_all_feeds(
     success_count = len(downloaded_feeds_metadata)
     fail_count = sum(len(feeds) for feeds in shards.values()) - success_count
     
-    # Save catalog.csv
-    catalog_csv_path = output_dir / "catalog.csv"
+    # Save 02_catalog.csv
+    catalog_csv_path = output_dir / "02_catalog.csv"
     try:
         generate_catalog_csv(catalog_csv_path, downloaded_feeds_metadata)
         if verbose:
-            print("✓ Generated catalog.csv")
+            print("✓ Generated 02_catalog.csv")
     except Exception as e:
-        print(f"⚠ Warning: Could not generate catalog.csv: {e}")
+        print(f"⚠ Warning: Could not generate 02_catalog.csv: {e}")
     
     # Collect shard filenames for datapackage.json
     shard_files = list(shards.keys())

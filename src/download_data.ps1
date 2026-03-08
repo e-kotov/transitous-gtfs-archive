@@ -3,85 +3,145 @@
 Transitous GTFS Archive Downloader (PowerShell)
 
 .DESCRIPTION
-Downloads GTFS feeds from Zenodo archive using 01_catalog.json.
+Downloads GTFS feeds from Zenodo archive using '02_catalog.csv'.
 
 .EXAMPLE
-.\download_data.ps1 -Country DE -RecordId 12345
+.\download_data.ps1 -Country DE -RecordId <zenodo_id>
 #>
 
 param (
+    [Parameter(HelpMessage="Filter by Country Code (e.g. DE)")]
     [string]$Country,
+
+    [Parameter(HelpMessage="Filter by Region/Feed Name (partial match)")]
     [string]$Region,
+
+    [Parameter(HelpMessage="Zenodo Record ID for remote download")]
     [string]$RecordId,
+
     [switch]$List,
-    [switch]$Sandbox
+    [switch]$Sandbox,
+    [string]$OutputDir = "transitous_feeds",
+    [switch]$KeepShards
 )
 
-$CatalogFile = "01_catalog.json"
+$CatalogFile = "02_catalog.csv"
 
 if (-not (Test-Path $CatalogFile)) {
-    Write-Error "$CatalogFile not found."
+    Write-Error "❌ $CatalogFile not found. Please download it from Zenodo first."
     exit 1
 }
 
-$feeds = Get-Content $CatalogFile | ConvertFrom-Json
+# Import CSV catalog
+$feeds = Import-Csv -Path $CatalogFile
 
+# Filtering logic
 if ($Country) {
-    $feeds = $feeds | Where-Object { $_.country_code -eq $Country }
+    $feeds = $feeds | Where-Object { 
+        $_.country_code -ieq $Country -or $_.country_name -ilike "*$Country*" 
+    }
 }
 if ($Region) {
-    $feeds = $feeds | Where-Object { $_.region_name -match $Region }
+    $feeds = $feeds | Where-Object { $_.feed_name -ilike "*$Region*" }
 }
 
-Write-Host "Found $($feeds.Count) feeds."
+if ($feeds.Count -eq 0) {
+    Write-Host "No feeds found matching your criteria."
+    exit
+}
+
+Write-Host "🔍 Found $($feeds.Count) feeds matching criteria."
 
 if ($List -or -not $RecordId) {
-    $feeds | Select-Object name, country_code, archive_filename | Format-Table
-    if (-not $RecordId) {
-        Write-Warning "No -RecordId provided. Use -RecordId <ID> to download."
+    $feeds | Select-Object @{N="Name";E={$_.feed_name}}, @{N="CC";E={$_.country_code}}, @{N="File";E={$_.archive_filename}} | Format-Table
+    
+    if (-not $RecordId -and -not $List) {
+        Write-Warning "💡 No -RecordId provided. Use -RecordId <ID> to download."
     }
     exit
 }
 
-New-Item -ItemType Directory -Force -Path "transitous_feeds" | Out-Null
+# Download logic
+if (-not (Test-Path $OutputDir)) {
+    New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
+}
 
 $BaseUrl = if ($Sandbox) { "https://sandbox.zenodo.org" } else { "https://zenodo.org" }
 
-# Load assembly for zip extraction
-Add-Type -AssemblyName System.IO.Compression.FileSystem
+# Track downloaded shards for cleanup
+$downloadedShards = @()
 
 foreach ($feed in $feeds) {
-    if (-not $feed.archive_filename) { continue }
-    
+    $filename = $feed.archive_filename
     $shard = $feed.shard_file
-    $dest = Join-Path "transitous_feeds" $feed.archive_filename
+    
+    if (-not $filename) { continue }
+    
+    $dest = Join-Path $OutputDir $filename
     
     if (Test-Path $dest) {
-        Write-Host "Skipping $($feed.archive_filename) (exists)"
+        Write-Host "Skipping $filename (already exists in $OutputDir)"
         continue
     }
 
-    if ($shard -and $RecordId) {
+    if ($RecordId -and $shard) {
+        # 1. Remote download from Zenodo
         if (-not (Test-Path $shard)) {
             $url = "$BaseUrl/records/$RecordId/files/$shard?download=1"
             Write-Host "📥 Downloading shard $shard from Zenodo..."
-            Invoke-WebRequest -Uri $url -OutFile $shard
+            try {
+                Invoke-WebRequest -Uri $url -OutFile $shard -ErrorAction Stop
+                if ($downloadedShards -notcontains $shard) { $downloadedShards += $shard }
+            } catch {
+                Write-Error "❌ Failed to download shard $shard: $($_.Exception.Message)"
+                continue
+            }
         }
 
+        # 2. Extract specific feed from shard
         if (Test-Path $shard) {
-            Write-Host "📂 Extracting $($feed.archive_filename) from $shard..."
-            $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $shard).Path)
-            $entry = $zip.GetEntry($feed.archive_filename)
-            if ($entry) {
-                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Resolve-Path $dest -ErrorAction SilentlyContinue).Path ?? $dest, $true)
-            } else {
-                Write-Error "Could not find $($feed.archive_filename) in $shard"
+            Write-Host "📂 Extracting $filename from $shard..."
+            try {
+                # Use .NET to extract specific file from ZIP
+                Add-Type -AssemblyName System.IO.Compression.FileSystem
+                $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $shard).Path)
+                $entry = $zip.GetEntry($filename)
+                
+                if ($entry) {
+                    $targetPath = Join-Path (Get-Location) $dest
+                    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $targetPath, $true)
+                } else {
+                    Write-Error "❌ Could not find $filename in $shard"
+                }
+                $zip.Dispose()
+            } catch {
+                Write-Error "❌ Error extracting $filename: $($_.Exception.Message)"
             }
-            $zip.Dispose()
         }
     } else {
-        # Fallback to source URL if no shard or record ID
-        Write-Host "🌐 Downloading $($feed.archive_filename) from source..."
-        Invoke-WebRequest -Uri $feed.url -OutFile $dest
+        # Fallback to original source URL
+        $sourceUrl = $feed.source_url
+        if ($sourceUrl) {
+            Write-Host "🌐 Downloading $filename from original source..."
+            try {
+                Invoke-WebRequest -Uri $sourceUrl -OutFile $dest -ErrorAction Stop
+            } catch {
+                Write-Error "❌ Error downloading $filename from source: $($_.Exception.Message)"
+            }
+        } else {
+            Write-Warning "⚠ No source URL or Record ID available for $filename"
+        }
     }
 }
+
+# Final cleanup of shards
+if (-not $KeepShards) {
+    foreach ($s in $downloadedShards) {
+        if (Test-Path $s) {
+            Write-Host "🧹 Cleaning up $s..."
+            Remove-Item $s
+        }
+    }
+}
+
+Write-Host "✅ Done! Feeds are in '$OutputDir' directory."
