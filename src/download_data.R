@@ -11,6 +11,9 @@ get_arg <- function(flag) {
   return(NULL)
 }
 
+# Increase timeout for large shard downloads (default is often too low)
+options(timeout = 600)
+
 country_filter <- get_arg("--country")
 region_filter <- get_arg("--region")
 record_id <- get_arg("--record-id")
@@ -30,9 +33,13 @@ catalog <- read.csv(catalog_file, stringsAsFactors = FALSE)
 filtered <- catalog
 
 if (!is.null(country_filter)) {
-  # Match by country_code (exact) or country_name (partial)
-  mask <- toupper(filtered$country_code) == toupper(country_filter) | 
-          grepl(country_filter, filtered$country_name, ignore.case = TRUE)
+  # If 2-letter code, match country_code exactly
+  if (nchar(country_filter) == 2) {
+    mask <- toupper(filtered$country_code) == toupper(country_filter)
+  } else {
+    # Otherwise partial match on country name
+    mask <- grepl(country_filter, filtered$country_name, ignore.case = TRUE)
+  }
   filtered <- filtered[mask & !is.na(mask), ]
 }
 

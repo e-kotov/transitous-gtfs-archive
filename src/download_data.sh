@@ -50,7 +50,12 @@ echo "🔍 Filtering feeds..."
 # We skip header (NR > 1).
 FILTER_CMD="awk -F',' -v country=\"$COUNTRY\" -v region=\"$REGION\" '
 NR > 1 {
-    match_country = (country == \"\" || toupper(\$5) == country || toupper(\$6) ~ country);
+    if (length(country) == 2) {
+        match_country = (toupper(\$5) == country);
+    } else {
+        match_country = (country == \"\" || toupper(\$6) ~ country);
+    }
+    
     match_region = (region == \"\" || tolower(\$4) ~ region);
     
     if (match_country && match_region) {

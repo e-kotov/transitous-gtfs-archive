@@ -37,8 +37,10 @@ $feeds = Import-Csv -Path $CatalogFile
 
 # Filtering logic
 if ($Country) {
-    $feeds = $feeds | Where-Object { 
-        $_.country_code -ieq $Country -or $_.country_name -ilike "*$Country*" 
+    if ($Country.Length -eq 2) {
+        $feeds = $feeds | Where-Object { $_.country_code -ieq $Country }
+    } else {
+        $feeds = $feeds | Where-Object { $_.country_name -ilike "*$Country*" }
     }
 }
 if ($Region) {
