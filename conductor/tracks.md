@@ -15,7 +15,7 @@
 
 ---
 
-- [ ] **Track: Capture last-modified dates and use directory listing**
+- [x] **Track: Capture last-modified dates and use directory listing**
 *Link: [./archive/file-date-tracking_20260121/](./archive/file-date-tracking_20260121/)*
 
 ---
