@@ -89,7 +89,7 @@ mkdir -p transitous_feeds
 # Track downloaded shards to avoid duplicates
 DOWNLOADED_SHARDS=""
 
-echo "$RESULTS" | while IFS=$'\t' read -r shard file name cc; do
+while IFS=$'\t' read -r shard file name cc; do
     # Download shard if needed
     if [[ ! "$DOWNLOADED_SHARDS" =~ "$shard" ]] && [ ! -f "$shard" ]; then
         echo "📥 Downloading shard $shard from Zenodo..."
@@ -108,7 +108,7 @@ echo "$RESULTS" | while IFS=$'\t' read -r shard file name cc; do
     else
         echo "❌ Shard $shard missing, skipping $file"
     fi
-done
+done <<< "$RESULTS"
 
 # Cleanup shards
 for s in $DOWNLOADED_SHARDS; do
