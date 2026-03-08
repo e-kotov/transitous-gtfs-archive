@@ -3,7 +3,7 @@
 Transitous GTFS Archive Downloader (PowerShell)
 
 .DESCRIPTION
-Downloads GTFS feeds from Zenodo archive using '02_catalog.csv'.
+Downloads GTFS feeds from Zenodo archive using 'catalog.csv'.
 
 .EXAMPLE
 .\download_data.ps1 -Country DE -RecordId <zenodo_id>
@@ -25,7 +25,7 @@ param (
     [switch]$KeepShards
 )
 
-$CatalogFile = "02_catalog.csv"
+$CatalogFile = "catalog.csv"
 
 if (-not (Test-Path $CatalogFile)) {
     Write-Error "❌ $CatalogFile not found. Please download it from Zenodo first."

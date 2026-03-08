@@ -16,7 +16,7 @@ description: |
   <p>For detailed license information for each feed, consult the bundled:</p>
   <ul>
       <li><code>01_LICENSE.md</code> - Human-readable license summary and attribution</li>
-      <li><code>01_license.json</code> - Full machine-readable license details</li>
+      <li><code>license.json</code> - Full machine-readable license details</li>
       <li><code>catalog.csv</code> - Machine-readable catalog with SPDX identifiers</li>
   </ul>
   
@@ -31,11 +31,11 @@ description: |
       <li>CC-BY-3.0 (Creative Commons Attribution 3.0)</li>
   </ul>
   
-  <p>Please refer to <code>01_license.json</code> for the specific license applicable to each file.</p>
+  <p>Please refer to <code>license.json</code> for the specific license applicable to each file.</p>
 
 access_right: "open"
 license: "other-at"
-license_title: "Mixed licenses - see license.json"
+license_title: "Mixed licenses - see catalog.csv"
 
 creators:
   - name: "Transitous Project"

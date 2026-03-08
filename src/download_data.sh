@@ -1,8 +1,8 @@
 #!/bin/bash
 # Transitous GTFS Archive Downloader (Bash)
-# This script filters and downloads GTFS feeds using '02_catalog.csv'.
+# This script filters and downloads GTFS feeds using 'catalog.csv'.
 
-CATALOG="02_catalog.csv"
+CATALOG="catalog.csv"
 RECORD_ID=""
 COUNTRY=""
 REGION=""

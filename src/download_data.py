@@ -21,8 +21,8 @@ import zipfile
 from pathlib import Path
 from typing import List, Dict, Any
 
-# Catalog filename (Standardized with prefix for Zenodo sorting)
-CATALOG_FILENAME = "02_catalog.csv"
+# Catalog filename (Frictionless Data standard)
+CATALOG_FILENAME = "catalog.csv"
 
 def load_catalog() -> List[Dict[str, Any]]:
     """Load the CSV catalog into a list of dictionaries."""

@@ -1,6 +1,6 @@
 #!/usr/bin/env Rscript
 # Transitous GTFS Archive Downloader (R)
-# usage: Rscript download_data.R --country DE --record-id <zenodo_id>
+# This script filters and downloads GTFS feeds using 'catalog.csv'.
 
 args <- commandArgs(trailingOnly = TRUE)
 
@@ -20,7 +20,7 @@ record_id <- get_arg("--record-id")
 sandbox <- "--sandbox" %in% args
 list_only <- "--list" %in% args
 
-catalog_file <- "02_catalog.csv"
+catalog_file <- "catalog.csv"
 
 if (!file.exists(catalog_file)) {
   stop(paste("❌", catalog_file, "not found. Please download it from Zenodo first."))
