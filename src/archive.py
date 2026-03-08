@@ -227,11 +227,11 @@ def generate_datapackage_json(path: Path, feeds: list, shards: list, base_dir: P
             "type": "table",
             "schema": catalog_schema,
             "description": "Index of all GTFS feeds in this archive with checksums and metadata",
-            "hash": calculate_file_hash(catalog_path) if catalog_path.exists() else None,
+            "hash": f"sha256:{calculate_file_hash(catalog_path)}" if catalog_path.exists() else None,
             "bytes": catalog_path.stat().st_size if catalog_path.exists() else None
         }
     ]
-    
+
     # Add shard files as data resources
     for shard in sorted(shards):
         shard_path = base_dir / shard
@@ -240,20 +240,22 @@ def generate_datapackage_json(path: Path, feeds: list, shards: list, base_dir: P
             "path": shard,
             "mediatype": "application/zip",
             "description": "Shard containing bundled GTFS feeds",
-            "hash": calculate_file_hash(shard_path) if shard_path.exists() else None,
+            "hash": f"sha256:{calculate_file_hash(shard_path)}" if shard_path.exists() else None,
             "bytes": shard_path.stat().st_size if shard_path.exists() else None
-        })
-    
+        })    
     datapackage = {
         "$schema": "https://datapackage.org/profiles/2.0/datapackage.json",
         "name": "transitous-gtfs-archive",
         "title": "Transitous GTFS Archive",
         "description": "Archived snapshot of GTFS feeds from Transitous for research purposes.",
-        "version": time.strftime('%Y-%m-%d'),
+        "homepage": "https://github.com/e-kotov/transitous-gtfs-archive",
+        "version": datetime.now().strftime('%Y-%m-%d'),
+        "created": datetime.now().isoformat() + "Z",
         "licenses": [
             {
                 "name": "various",
-                "title": "Various - See catalog.csv and 01_LICENSE.md for details"
+                "title": "Various - See catalog.csv and 01_LICENSE.md for details",
+                "path": "01_LICENSE.md"
             }
         ],
         "resources": resources
