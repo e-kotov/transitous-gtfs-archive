@@ -82,6 +82,6 @@ related_identifiers:
   - relation: "isDerivedFrom"
     identifier: "https://github.com/public-transport/transitous"
     resource_type: "software"
-  - relation: "isSourceCodeOf"
+  - relation: "isCompiledBy"
     identifier: "https://github.com/e-kotov/transitous-gtfs-archive"
     resource_type: "software"
