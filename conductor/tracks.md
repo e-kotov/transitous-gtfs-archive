@@ -15,5 +15,11 @@
 
 ---
 
-- [x] **Track: Capture last-modified dates and use directory listing**
+- [ ] **Track: Capture last-modified dates and use directory listing**
 *Link: [./archive/file-date-tracking_20260121/](./archive/file-date-tracking_20260121/)*
+
+---
+
+- [ ] **Track: UX Polish & Standard Compliance**
+*Link: [./archive/ux-polish-standards_20260308/](./archive/ux-polish-standards_20260308/)*
+
