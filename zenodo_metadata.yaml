@@ -7,8 +7,19 @@ description: |
   
   <h3>Contents</h3>
   <p>This archive contains a snapshot of GTFS feeds from public transit providers
-  worldwide, processed and validated by the Transitous community.</p>
+  worldwide, processed and validated by the Transitous community. Key files include:</p>
+  <ul>
+      <li><code>00_README.md</code> - Introduction and file overview</li>
+      <li><code>01_LICENSE.md</code> - Human-readable license summary and attribution</li>
+      <li><code>catalog.csv</code> - Machine-readable index of all feeds with metadata</li>
+      <li><code>datapackage.json</code> - Frictionless Data Package descriptor</li>
+      <li><code>download_data.py</code> / <code>.sh</code> / <code>.ps1</code> / <code>.R</code> - Helper scripts for filtered downloads</li>
+  </ul>
   
+  <h3>Usage</h3>
+  <p>To avoid downloading the entire archive, users can download <code>catalog.csv</code> and one of the provided <code>download_data</code> scripts. 
+  These scripts allow for filtering by country or region and will download only the required shards directly from this record.</p>
+
   <h3>Licensing and Attribution</h3>
   <p><strong>Important:</strong> This dataset is an aggregation of feeds with different open data licenses. 
   Individual feeds retain their original licenses as distributed by the data providers.</p>
@@ -40,6 +51,7 @@ license_title: "Mixed licenses - see catalog.csv"
 creators:
   - name: "Transitous Project"
     type: "organization"
+    affiliation: "https://transitous.org"
 
 contributors:
   - name: "Kotov, Egor"
@@ -59,6 +71,9 @@ keywords:
   - "archive"
   - "timetables"
   - "transitous"
+  - "transportation"
+  - "transit data"
+  - "scheduling"
 
 related_identifiers:
   - relation: "isDocumentedBy"
@@ -66,4 +81,7 @@ related_identifiers:
     resource_type: "other"
   - relation: "isDerivedFrom"
     identifier: "https://github.com/public-transport/transitous"
+    resource_type: "software"
+  - relation: "isSourceCodeOf"
+    identifier: "https://github.com/e-kotov/transitous-gtfs-archive"
     resource_type: "software"
