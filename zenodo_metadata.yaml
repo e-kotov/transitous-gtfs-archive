@@ -51,7 +51,7 @@ license_title: "Mixed licenses - see catalog.csv"
 creators:
   - name: "Transitous Project"
     type: "organization"
-    affiliation: "https://transitous.org"
+    affiliation: "Transitous Project"
 
 contributors:
   - name: "Kotov, Egor"
