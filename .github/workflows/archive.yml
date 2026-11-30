@@ -1,31 +1,74 @@
 name: Archive GTFS Feeds
 
+# Two Zenodo records, one per feed variant:
+#   processed: https://api.transitous.org/gtfs/ (Transitous output)
+#   raw:       https://api.transitous.org/source-data/raw/ (as downloaded)
+# Backfill from the weekly mirror first, oldest snapshot first, one run at a
+# time: Zenodo makes the last-created version "latest", and a run fails while
+# the previous version is still an unpublished draft. Enable the monthly
+# schedule only after the backfill is published.
+
 on:
-  # Run weekly on Sundays at midnight UTC
   schedule:
-    - cron: '0 0 * * 0'
-  
-  # Allow manual trigger
+    # Monthly, on the 2nd at 03:00 UTC: one processed and one raw version
+    - cron: '0 3 2 * *'
+
   workflow_dispatch:
     inputs:
-      dry_run:
-        description: 'Dry run (no actual downloads or upload)'
+      source:
+        description: 'Feeds to archive'
+        required: true
+        default: 'live-processed'
+        type: choice
+        options:
+          - live-processed
+          - live-raw
+          - mirror
+      mirror_snapshot:
+        description: 'For source=mirror: dated snapshot (YYYY-MM-DD) at mirror.traines.eu/transitous-gtfs/'
         required: false
-        default: 'false'
+        default: ''
+        type: string
+      license_json_url:
+        description: 'Licence list URL or repo path, e.g. provenance/license-api-gtfs-20261130.json (raw mirror snapshots have none)'
+        required: false
+        default: ''
+        type: string
+      license_origin:
+        description: 'Where a repo-path licence list came from (URL and Last-Modified); see provenance/README.md'
+        required: false
+        default: ''
+        type: string
+      country:
+        description: 'Optional country code for a small test slice (e.g. MD)'
+        required: false
+        default: ''
+        type: string
+      upload:
+        description: 'Upload to Zenodo (otherwise build and verify only)'
+        required: false
+        default: false
         type: boolean
       publish:
-        description: 'Publish to Zenodo after upload'
+        description: 'Publish the Zenodo version after upload (otherwise leave a draft)'
         required: false
-        default: 'false'
+        default: false
         type: boolean
 
-env:
-  ZENODO_SANDBOX: ${{ vars.ZENODO_SANDBOX || 'false' }}
+# Never run two archive jobs at once: Zenodo versions must be created in order
+concurrency:
+  group: transitous-archive
+  cancel-in-progress: false
 
 jobs:
   archive:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 360  # 6 hours max
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        source: ${{ fromJSON(github.event_name == 'schedule' && '["live-processed","live-raw"]' || format('["{0}"]', inputs.source)) }}
 
     steps:
       - name: Checkout Repository
@@ -33,16 +76,12 @@ jobs:
 
       - name: Check Initial Disk Usage
         run: |
-          echo "=== Initial Disk Usage ==="
           df -h /
           uname -m
 
       - name: Clean Up Disk Space
         if: runner.os == 'Linux'
         run: |
-          echo "=== Cleaning up disk space ==="
-          
-          # Remove unused tool caches
           sudo rm -rf /usr/lib/jvm
           sudo rm -rf /usr/local/.ghcup
           sudo rm -rf /usr/local/lib/android
@@ -50,8 +89,6 @@ jobs:
           sudo rm -rf /usr/share/dotnet
           sudo rm -rf /usr/share/swift
           sudo rm -rf "$AGENT_TOOLSDIRECTORY"
-          
-          echo "=== Disk Usage After Cleanup ==="
           df -h /
 
       - name: Install uv
@@ -65,45 +102,58 @@ jobs:
       - name: Install Dependencies
         run: uv sync --all-extras --dev
 
-      - name: Run Archive Script
+      - name: Build Archive
         env:
-          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+          SOURCE: ${{ matrix.source }}
+          MIRROR_SNAPSHOT: ${{ inputs.mirror_snapshot || '' }}
+          LICENSE_JSON_URL: ${{ inputs.license_json_url || '' }}
+          LICENSE_ORIGIN: ${{ inputs.license_origin || '' }}
+          COUNTRY: ${{ inputs.country || '' }}
         run: |
-          if [ "$DRY_RUN" = "true" ]; then
-            echo "Running in dry-run mode..."
-            uv run python -m src.archive --dry-run
-            # Create a dummy directory for workflow continuity in dry-run
-            mkdir -p ./output/feeds
-          else
-            echo "Running archive script..."
-            uv run python -m src.archive --output-dir ./output/feeds
-          fi
+          set -- --output-dir ./output/feeds
+          case "$SOURCE" in
+            live-processed) ;;
+            live-raw) set -- "$@" --live-raw ;;
+            mirror)
+              if [ -z "$MIRROR_SNAPSHOT" ]; then echo "source=mirror needs mirror_snapshot"; exit 1; fi
+              set -- "$@" --mirror-snapshot "$MIRROR_SNAPSHOT" ;;
+            *) echo "unknown source $SOURCE"; exit 1 ;;
+          esac
+          if [ -n "$LICENSE_JSON_URL" ]; then set -- "$@" --license-json "$LICENSE_JSON_URL"; fi
+          if [ -n "$LICENSE_ORIGIN" ]; then set -- "$@" --license-origin "$LICENSE_ORIGIN"; fi
+          if [ -n "$COUNTRY" ]; then set -- "$@" --country "$COUNTRY"; fi
+          start=$(date +%s)
+          uv run python -m src.archive "$@"
+          echo "Build took $(( $(date +%s) - start )) s"
 
-      - name: Check Disk Usage After Download
+      - name: Verify Archive
+        working-directory: ./output/feeds
         run: |
-          echo "=== Disk Usage After Download ==="
+          sha256sum -c --quiet sha256sums.txt
+          python3 - <<'EOF'
+          import csv, json, zipfile, collections
+          rows = list(csv.DictReader(open("catalog.csv", encoding="utf-8")))
+          by_shard = collections.Counter(r["shard_file"] for r in rows)
+          for shard, n in sorted(by_shard.items()):
+              members = zipfile.ZipFile(shard).namelist()
+              assert len(members) == n, (shard, len(members), n)
+          snap = json.load(open("datapackage.json"))["transitous_snapshot"]
+          print(f"{len(rows)} feeds in {len(by_shard)} shards; snapshot {snap['snapshot_date']} ({snap['variant']}) from {snap['source_url']}")
+          print(f"{snap['files_not_in_license_list']} of {snap['files_in_listing']} listed files have no licence entry")
+          EOF
+          ls -l
+          du -sh .
           df -h /
-          if [ -d "./output/feeds" ]; then
-            echo "=== Feeds Contents ==="
-            ls -lh ./output/feeds/ | head -n 20
-            echo "... (and more)"
-          fi
 
       - name: Upload to Zenodo
-        if: ${{ github.event.inputs.dry_run != 'true' }}
+        if: ${{ github.event_name == 'schedule' || inputs.upload }}
         env:
           ZENODO_TOKEN: ${{ secrets.ZENODO_TOKEN }}
-          ZENODO_CONCEPT_ID: ${{ vars.ZENODO_CONCEPT_ID }}
+          ZENODO_CONCEPT_ID_PROCESSED: ${{ vars.ZENODO_CONCEPT_ID_PROCESSED }}
+          ZENODO_CONCEPT_ID_RAW: ${{ vars.ZENODO_CONCEPT_ID_RAW }}
           ZENODO_SANDBOX: ${{ vars.ZENODO_SANDBOX || 'false' }}
-          PUBLISH: ${{ github.event.inputs.publish || 'false' }}
+          PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
         run: |
-          FEEDS_DIR="./output/feeds"
-          
-          ARGS="$FEEDS_DIR"
-          
-          if [ "$PUBLISH" = "true" ]; then
-            ARGS="$ARGS --publish"
-          fi
-          
-          echo "Uploading directory to Zenodo..."
-          uv run python -m src.zenodo_upload $ARGS
+          set -- ./output/feeds
+          if [ "$PUBLISH" = "true" ]; then set -- "$@" --publish; fi
+          uv run python -m src.zenodo_upload "$@"

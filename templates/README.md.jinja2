@@ -3,10 +3,29 @@
 **Snapshot Date:** {{ snapshot_date }}
 **Total Feeds:** {{ feed_count }}
 **Total Size:** {{ total_size }}
+{%- if p.variant %}
+**Feed Variant:** {{ p.variant }}
+{%- endif %}
 
 ## About This Dataset
-This is a snapshot of GTFS (General Transit Feed Specification) data from [Transitous](https://transitous.org/). 
+This is a snapshot of GTFS (General Transit Feed Specification) data from [Transitous](https://transitous.org/).
 It contains public transit schedule data from multiple transit agencies worldwide.
+{%- if p.variant %}
+
+{{ p.variant_description }}
+{%- endif %}
+{%- if p.source_url %}
+
+## Provenance
+- Feeds captured on {{ p.snapshot_date }} from `{{ p.source_url }}`.
+{%- if "mirror.traines.eu" in p.source_url %}
+  This is a weekly mirror of the Transitous GTFS folder kept by a Transitous maintainer (see [transitous#1617](https://github.com/public-transport/transitous/issues/1617)); this package was built from it on {{ p.archived_at[:10] }}.
+{%- endif %}
+- Licence list: `{{ p.license_source }}` (SHA-256 `{{ p.license_sha256 }}`), saved unchanged as `license.json`.
+{%- if p.files_not_in_license_list %}
+- {{ p.files_not_in_license_list }} of {{ p.files_in_listing }} feed files in the source folder are not listed in `license.json`. They are archived but carry no attribution metadata (`in_license_list = false` in `catalog.csv`) and may be stale leftovers that Transitous no longer used at this date.
+{%- endif %}
+{%- endif %}
 
 ## Files
 - `00_README.md`: This file.
@@ -14,11 +33,13 @@ It contains public transit schedule data from multiple transit agencies worldwid
 - `license.json`: Raw machine-readable license data from Transitous.
 - `catalog.csv`: Index of all downloaded feeds with metadata.
 - `datapackage.json`: Frictionless Data Package descriptor.
+- `sha256sums.txt`: SHA-256 checksums of all files in this record (`sha256sum -c sha256sums.txt`).
+- `config.yml`, `transitous_scripts.zip`: Transitous import configuration and Lua preprocessing scripts at the time of the snapshot, where the source had them.
 - `download_data.py`: Helper script to filter and download feeds from this archive (Python).
 - `download_data.sh`: Helper script (Bash/Linux/macOS).
 - `download_data.ps1`: Helper script (Windows PowerShell).
 - `download_data.R`: Helper script (R).
-- `*.zip`: Individual GTFS feeds.
+- `feeds_*.zip`: Shards of individual GTFS feed ZIPs, grouped by the first letter of the country code.
 
 ## Usage
 ### Easiest Way to Filter Data

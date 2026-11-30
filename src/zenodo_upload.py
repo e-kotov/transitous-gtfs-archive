@@ -7,9 +7,11 @@ Uses the same concept DOI for all uploads, creating new versions.
 """
 
 import argparse
+import html
+import json
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -44,6 +46,14 @@ def load_metadata(metadata_file: Optional[Path] = None) -> dict:
         metadata = yaml.safe_load(f)
     
     return metadata
+
+
+def read_snapshot_provenance(directory_path: Path) -> dict:
+    """Return the `transitous_snapshot` block archive.py wrote to datapackage.json."""
+    dp = Path(directory_path) / "datapackage.json"
+    if not dp.exists():
+        return {}
+    return json.loads(dp.read_text()).get("transitous_snapshot", {})
 
 
 def get_zenodo_client(sandbox: bool = False, token: Optional[str] = None) -> Zenodo:
@@ -192,21 +202,36 @@ def upload_directory(
     # Load metadata configuration
     metadata = load_metadata()
     
-    # Generate ISO-8601 version (YYYY-MM-DD)
-    version = datetime.now().strftime("%Y-%m-%d")
-    
+    # Version = snapshot capture date (YYYY-MM-DD) recorded by archive.py in
+    # datapackage.json; this differs from the upload date for mirror backfills.
+    snapshot = read_snapshot_provenance(directory_path)
+    version = snapshot.get("snapshot_date") or datetime.now().strftime("%Y-%m-%d")
+
     # Set metadata
     if verbose:
         print("Setting metadata...")
     
     # Title with version substitution
-    title = metadata["title"].format(version=version)
+    variant = snapshot.get("variant", "processed")
+    variant_meta = metadata.get("variants", {}).get(variant, {})
+    title = metadata["title"].format(version=version, variant_title=variant_meta.get("title", variant))
     dep.metadata.title = title
-    dep.metadata.description = metadata["description"]
+    description = variant_meta.get("intro", "") + metadata["description"]
+    if snapshot:
+        description += (
+            f"<h3>This version</h3><p>Feeds captured on {html.escape(version)} from "
+            f"<code>{html.escape(snapshot.get('source_url', ''))}</code>. "
+            f"{html.escape(snapshot.get('variant_description', ''))} "
+            f"Licence list: <code>{html.escape(snapshot.get('license_source', ''))}</code>, "
+            f"included unchanged as <code>license.json</code>.</p>"
+        )
+    dep.metadata.description = description
     dep.metadata.upload_type = metadata["upload_type"]
     dep.metadata.access_right.set_open(metadata["license"])
     dep.metadata.version = version  # Set version field for Zenodo
-    dep.metadata.publication_date = version # Set publication date
+    # Publication date is the upload date, not the capture date
+    # (UTC date, so a run just after local midnight is not ahead of Zenodo)
+    dep.metadata.publication_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     
     # Set creators
     dep.metadata.creators.clear()
@@ -326,7 +351,10 @@ def main():
     # Read concept_id from environment if not provided
     concept_id = args.concept_id
     if concept_id is None:
-        env_concept_id = os.environ.get("ZENODO_CONCEPT_ID")
+        # One record per feed variant, never shared: a missing variable starts
+        # a new record instead of mixing processed and raw versions
+        variant = read_snapshot_provenance(args.directory).get("variant", "processed")
+        env_concept_id = os.environ.get(f"ZENODO_CONCEPT_ID_{variant.upper()}")
         if env_concept_id:
             concept_id = int(env_concept_id)
             
@@ -353,7 +381,7 @@ def main():
         # Output concept_id for subsequent runs
         if concept_id is None and result['concept_id']:
             print(f"\nFor future versioned uploads, set:")
-            print(f"  export ZENODO_CONCEPT_ID={result['concept_id']}")
+            print(f"  export ZENODO_CONCEPT_ID_{read_snapshot_provenance(args.directory).get('variant', 'processed').upper()}={result['concept_id']}")
         
     except Exception as e:
         print(f"❌ Upload failed: {e}")

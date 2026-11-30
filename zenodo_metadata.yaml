@@ -1,48 +1,52 @@
-title: "Transitous GTFS Archive {version}"
+title: "Transitous GTFS Archive: {variant_title} ({version})"
 upload_type: "dataset"
 
-description: |
-  <p>Historical archive of GTFS public transit schedules from the 
-  <a href="https://transitous.org">Transitous Project</a>.</p>
-  
-  <h3>Contents</h3>
-  <p>This archive contains a snapshot of GTFS feeds from public transit providers
-  worldwide, processed and validated by the Transitous community. Key files include:</p>
-  <ul>
-      <li><code>00_README.md</code> - Introduction and file overview</li>
-      <li><code>01_LICENSE.md</code> - Human-readable license summary and attribution</li>
-      <li><code>catalog.csv</code> - Machine-readable index of all feeds with metadata</li>
-      <li><code>datapackage.json</code> - Frictionless Data Package descriptor</li>
-      <li><code>download_data.py</code> / <code>.sh</code> / <code>.ps1</code> / <code>.R</code> - Helper scripts for filtered downloads</li>
-  </ul>
-  
-  <h3>Usage</h3>
-  <p>To avoid downloading the entire archive, users can download <code>catalog.csv</code> and one of the provided <code>download_data</code> scripts. 
-  These scripts allow for filtering by country or region and will download only the required shards directly from this record.</p>
+# Per-series text. Processed and raw feeds are separate Zenodo records
+# (concept IDs in ZENODO_CONCEPT_ID_PROCESSED / ZENODO_CONCEPT_ID_RAW).
+variants:
+  processed:
+    title: "processed feeds"
+    intro: |
+      <p>Monthly snapshots of the GTFS feeds published by the
+      <a href="https://transitous.org">Transitous</a> project after its own processing
+      (gtfsclean/gtfstidy): invalid trips or agencies and parts duplicated in other feeds
+      may be removed, so a file need not cover its source's full area. Use the files of a
+      region together. A companion record holds the unprocessed feeds.</p>
+  raw:
+    title: "unprocessed source feeds"
+    intro: |
+      <p>Monthly snapshots of the GTFS feeds as the
+      <a href="https://transitous.org">Transitous</a> project downloaded them from their
+      sources, before Transitous processing. A companion record holds the processed
+      feeds.</p>
 
-  <h3>Licensing and Attribution</h3>
-  <p><strong>Important:</strong> This dataset is an aggregation of feeds with different open data licenses. 
-  Individual feeds retain their original licenses as distributed by the data providers.</p>
-  
-  <p>For detailed license information for each feed, consult the bundled:</p>
+description: |
+  <p>Each version is one dated snapshot. Feeds are bundled into shards
+  (<code>feeds_*.zip</code>, by first letter of the country code) because Zenodo allows
+  at most 100 files per record; each shard contains the original feed ZIPs unchanged.</p>
+
+  <h3>Contents</h3>
   <ul>
-      <li><code>01_LICENSE.md</code> - Human-readable license summary and attribution</li>
-      <li><code>license.json</code> - Full machine-readable license details</li>
-      <li><code>catalog.csv</code> - Machine-readable catalog with SPDX identifiers</li>
+      <li><code>00_README.md</code> - snapshot date, source, provenance and file overview</li>
+      <li><code>01_LICENSE.md</code> - human-readable licence and attribution per feed</li>
+      <li><code>license.json</code> - the Transitous licence list for this snapshot, unchanged</li>
+      <li><code>catalog.csv</code> - one row per feed: shard, SHA-256, licence, source URL</li>
+      <li><code>datapackage.json</code> - Frictionless Data Package descriptor with provenance</li>
+      <li><code>sha256sums.txt</code> - checksums of all files in the record</li>
+      <li><code>config.yml</code>, <code>transitous_scripts.zip</code> - Transitous import configuration and Lua scripts at the time, where available</li>
+      <li><code>download_data.py</code> / <code>.sh</code> / <code>.ps1</code> / <code>.R</code> - helpers to download only selected countries</li>
   </ul>
-  
-  <p>Valid licenses found in this archive include:</p>
-  <ul>
-      <li>etalab-2.0 (Etalab Open License)</li>
-      <li>ODbL-1.0 (Open Database License)</li>
-      <li>CC-BY-4.0 (Creative Commons Attribution 4.0)</li>
-      <li>CC0-1.0 (Public Domain Dedication)</li>
-      <li>MIT (MIT License)</li>
-      <li>CC-BY-SA-4.0 (Creative Commons Attribution Share-Alike 4.0)</li>
-      <li>CC-BY-3.0 (Creative Commons Attribution 3.0)</li>
-  </ul>
-  
-  <p>Please refer to <code>license.json</code> for the specific license applicable to each file.</p>
+
+  <h3>Usage</h3>
+  <p>Download <code>catalog.csv</code> and one of the <code>download_data</code> scripts to
+  fetch only the shards you need.</p>
+
+  <h3>Licensing and attribution</h3>
+  <p>This is a collection of feeds under their providers' own terms. Each feed keeps the
+  licence stated by its provider; see <code>license.json</code>, <code>catalog.csv</code>
+  and <code>01_LICENSE.md</code>. Some feeds state no licence in the Transitous list, and
+  some files in the Transitous folder are not in the list at all (marked
+  <code>in_license_list = false</code>); check the source's terms before reuse.</p>
 
 access_right: "open"
 license: "other-at"

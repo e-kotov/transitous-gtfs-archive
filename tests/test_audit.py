@@ -41,24 +41,18 @@ SAMPLE_LICENSE_DATA = [
 class TestGetAllowedFeeds:
     """Tests for get_allowed_feeds function."""
     
-    def test_filters_restricted_licenses(self):
-        """Feeds with non-allow-listed licenses should be excluded."""
+    def test_keeps_every_feed_regardless_of_license(self):
+        """All feeds are archived; licences are recorded, not used to filter."""
         allowed = get_allowed_feeds(SAMPLE_LICENSE_DATA)
         names = [f["name"] for f in allowed]
-        
-        assert "Restricted Feed" not in names
-        assert "Unknown License Feed" not in names
-        assert "No License Feed" not in names
-    
-    def test_includes_allowed_feeds(self):
-        """Feeds with allow-listed licenses should be included."""
-        allowed = get_allowed_feeds(SAMPLE_LICENSE_DATA)
-        names = [f["name"] for f in allowed]
-        
-        assert "Allowed Feed 1" in names
-        assert "Allowed Feed 2" in names
-        assert len(allowed) == 2
-    
+
+        assert names == [
+            "Allowed Feed 1", "Allowed Feed 2", "Restricted Feed",
+            "Unknown License Feed", "No License Feed",
+        ]
+        assert allowed[2]["license"] == {"type": "Proprietary"}
+        assert allowed[4]["license"] == {"type": ""}
+
     def test_include_all_when_no_filter(self):
         """When exclude_restricted=False, include all feeds."""
         allowed = get_allowed_feeds(SAMPLE_LICENSE_DATA, exclude_restricted=False)
@@ -99,10 +93,9 @@ class TestGenerateFeedReport:
         """Report should include feed counts."""
         report = generate_feed_report(SAMPLE_LICENSE_DATA)
         
-        assert "Total feeds: 5" in report
-        assert "Allowed for redistribution: 2" in report
-        assert "Restricted/Unknown: 3" in report
-    
+        assert "Total feeds discovered: 5" in report
+        assert "Feeds prepared for archival: 5" in report
+
     def test_report_lists_allowed_feeds(self):
         """Report should list allowed feed names."""
         report = generate_feed_report(SAMPLE_LICENSE_DATA)

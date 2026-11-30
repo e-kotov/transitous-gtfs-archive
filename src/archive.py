@@ -16,17 +16,49 @@ from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 
 import requests
+from . import HTTP_HEADERS
 import zipfile
 import urllib.parse
 import hashlib
 from tqdm import tqdm
 
-from .audit import get_allowed_feeds, fetch_license_json, LICENSE_JSON_URL
-from .discovery import fetch_directory_index, parse_directory_listing, enrich_file_metadata, DIRECTORY_URL
+from .audit import get_allowed_feeds, LICENSE_JSON_URL
+from .discovery import (
+    fetch_directory_index,
+    parse_directory_listing,
+    enrich_file_metadata,
+    list_subdirectory_files,
+    DIRECTORY_URL,
+)
 
 
 # Configuration
 DEFAULT_OUTPUT_DIR = Path("./output/feeds")
+
+# Weekly snapshots of the Transitous GTFS folder kept by a Transitous maintainer
+# (https://github.com/public-transport/transitous/issues/1617).
+MIRROR_BASE_URL = "https://mirror.traines.eu/transitous-gtfs/"
+# Unprocessed feeds as Transitous downloaded them (nginx: /source-data/raw/ ->
+# downloads/; /gtfs/ and /source-data/processed/ both serve out/). This folder
+# has no license.json, config.yml or scripts/; those come from DIRECTORY_URL.
+RAW_DIRECTORY_URL = "https://api.transitous.org/source-data/raw/"
+# The mirror's _README.txt: "starting 2026-10-07, archive of
+# https://api.transitous.org/source-data/raw/ (unprocessed feeds), before,
+# archive of https://api.transitous.org/source-data/processed/ (feeds
+# processed by gtfsclean)".
+MIRROR_RAW_SINCE = "2026-10-07"
+
+VARIANT_DESCRIPTIONS = {
+    "processed": (
+        "Feeds as processed by Transitous (cleaned with gtfsclean/gtfstidy; "
+        "invalid trips or agencies and parts duplicated in other feeds may be "
+        "removed, so a file need not cover its source's full area)."
+    ),
+    "raw": (
+        "Feeds as downloaded by Transitous from their sources, before "
+        "Transitous processing."
+    ),
+}
 MAX_RETRIES = 3
 RETRY_DELAY = 5  # seconds
 CHUNK_SIZE = 8192  # 8KB chunks for streaming
@@ -74,7 +106,7 @@ def download_file(url: str, dest_path: Path, retries: int = MAX_RETRIES, progres
     """
     for attempt in range(retries):
         try:
-            response = requests.get(url, stream=True, timeout=60)
+            response = requests.get(url, stream=True, timeout=60, headers=HTTP_HEADERS)
             response.raise_for_status()
             
             total_size = int(response.headers.get('content-length', 0))
@@ -108,15 +140,17 @@ def download_file(url: str, dest_path: Path, retries: int = MAX_RETRIES, progres
     return None
 
 
-def generate_readme(path: Path, feed_count: int, total_size: str):
+def generate_readme(path: Path, feed_count: int, total_size: str, provenance: Optional[Dict] = None):
     """
     Generate a README file to serve as the default preview on Zenodo.
-    
+
     Args:
         path: Path to save the README
         feed_count: Total number of feeds available in this snapshot
         total_size: Human-readable total size of all downloaded files
+        provenance: Snapshot date, source, variant and licence-list source
     """
+    provenance = provenance or {}
     # Load template
     from jinja2 import Environment, FileSystemLoader
     
@@ -127,9 +161,10 @@ def generate_readme(path: Path, feed_count: int, total_size: str):
     template = env.get_template("README.md.jinja2")
     
     content = template.render(
-        snapshot_date=time.strftime('%Y-%m-%d'),
+        snapshot_date=provenance.get("snapshot_date") or time.strftime('%Y-%m-%d'),
         feed_count=feed_count,
-        total_size=total_size
+        total_size=total_size,
+        p=provenance,
     )
 
     with open(path, "w") as f:
@@ -159,7 +194,8 @@ def generate_catalog_csv(path: Path, feeds: list):
         'country_name',
         'license_spdx',
         'source_url',
-        'source_last_modified'
+        'source_last_modified',
+        'in_license_list'
     ]
     
     with open(path, "w", newline='') as f:
@@ -178,7 +214,8 @@ def generate_catalog_csv(path: Path, feeds: list):
                     'country_name': feed.get('country_name', ''),
                     'license_spdx': feed.get('spdx_license_identifier', ''),
                     'source_url': feed.get('source', ''),
-                    'source_last_modified': feed.get('source_last_modified', '')
+                    'source_last_modified': feed.get('source_last_modified', ''),
+                    'in_license_list': 'true' if feed.get('in_license_list') else 'false'
                 })
 
 
@@ -191,18 +228,21 @@ def calculate_file_hash(path: Path) -> str:
     return sha256_hash.hexdigest()
 
 
-def generate_datapackage_json(path: Path, feeds: list, shards: list, base_dir: Path):
+def generate_datapackage_json(path: Path, feeds: list, shards: list, base_dir: Path,
+                              provenance: Optional[Dict] = None):
     """
     Generate a Frictionless Data Package descriptor (datapackage.json).
-    
+
     Args:
         path: Path to save the datapackage.json
         feeds: List of feed dictionaries (for metadata)
         shards: List of shard filenames present in the archive
         base_dir: Directory containing the shard files
+        provenance: Snapshot date, source, variant and licence-list source
     """
     import json
-    
+    provenance = provenance or {}
+
     # Define the schema for catalog.csv
     catalog_schema = {
         "fields": [
@@ -213,7 +253,9 @@ def generate_datapackage_json(path: Path, feeds: list, shards: list, base_dir: P
             {"name": "country_code", "type": "string", "description": "ISO country code"},
             {"name": "country_name", "type": "string", "description": "Full country name"},
             {"name": "license_spdx", "type": "string", "description": "SPDX license identifier if known"},
-            {"name": "source_url", "type": "string", "format": "uri", "description": "Original source URL of the feed"}
+            {"name": "source_url", "type": "string", "format": "uri", "description": "Original source URL of the feed"},
+            {"name": "source_last_modified", "type": "string", "description": "Last-Modified time of the file in the source directory listing (dd-Mon-yyyy HH:MM, server time)"},
+            {"name": "in_license_list", "type": "boolean", "description": "Whether the snapshot's license.json lists this file; unlisted files carry no attribution metadata and may be stale leftovers on the Transitous server"}
         ],
         "primaryKey": ["archive_filename"]
     }
@@ -242,15 +284,42 @@ def generate_datapackage_json(path: Path, feeds: list, shards: list, base_dir: P
             "description": "Shard containing bundled GTFS feeds",
             "hash": f"sha256:{calculate_file_hash(shard_path)}" if shard_path.exists() else None,
             "bytes": shard_path.stat().st_size if shard_path.exists() else None
-        })    
+        })
+
+    # Other files (licence list, Transitous config and scripts) as plain resources
+    for extra in ("license.json", "config.yml", "transitous_scripts.zip"):
+        extra_path = base_dir / extra
+        if extra_path.exists():
+            resources.append({
+                "name": extra.replace('.', '-').replace('_', '-'),
+                "path": extra,
+                "description": {
+                    "license.json": "Transitous licence and attribution list for the feeds in this snapshot",
+                    "config.yml": "Transitous/MOTIS import configuration at the time of the snapshot",
+                    "transitous_scripts.zip": "Transitous Lua preprocessing scripts at the time of the snapshot",
+                }[extra],
+                "hash": f"sha256:{calculate_file_hash(extra_path)}",
+                "bytes": extra_path.stat().st_size,
+            })
+
+    snapshot_date = provenance.get("snapshot_date") or datetime.now().strftime('%Y-%m-%d')
+    variant = provenance.get("variant", "processed")
+    sources = [{"title": f"Transitous GTFS feeds ({variant})", "path": provenance.get("source_url", DIRECTORY_URL)}]
+    if provenance.get("license_source"):
+        sources.append({"title": "Licence list", "path": provenance["license_source"]})
     datapackage = {
         "$schema": "https://datapackage.org/profiles/2.0/datapackage.json",
         "name": "transitous-gtfs-archive",
-        "title": "Transitous GTFS Archive",
-        "description": "Archived snapshot of GTFS feeds from Transitous for research purposes.",
+        "title": f"Transitous GTFS Archive {snapshot_date}",
+        "description": (
+            f"Snapshot of the GTFS feeds published by Transitous, captured on {snapshot_date}. "
+            + VARIANT_DESCRIPTIONS[variant]
+        ),
         "homepage": "https://github.com/e-kotov/transitous-gtfs-archive",
-        "version": datetime.now().strftime('%Y-%m-%d'),
+        "version": snapshot_date,
         "created": datetime.now().isoformat() + "Z",
+        "sources": sources,
+        "transitous_snapshot": provenance,
         "licenses": [
             {
                 "name": "various",
@@ -265,14 +334,20 @@ def generate_datapackage_json(path: Path, feeds: list, shards: list, base_dir: P
         json.dump(datapackage, f, indent=2)
 
 
-def generate_license_md(path: Path, feeds: list):
+def generate_license_md(path: Path, feeds: list, provenance: Optional[Dict] = None):
     """
     Generate a visual license snapshot file (LICENSE.md).
-    
+
     Args:
         path: Path to save the LICENSE.md
         feeds: List of feed dictionaries (from license.json)
+        provenance: Snapshot date, source, variant and licence-list source
     """
+    provenance = provenance or {}
+    # Files without a license.json entry carry no attribution; they are
+    # listed separately instead of under "Unknown Country".
+    unlisted = sorted(f.get('filename') or '' for f in feeds if f.get('in_license_list') is False)
+    feeds = [f for f in feeds if f.get('in_license_list') is not False]
     # Load template
     from jinja2 import Environment, FileSystemLoader
     
@@ -341,12 +416,62 @@ def generate_license_md(path: Path, feeds: list):
             'subdivisions': sorted_subs
         })
             
-    content = template.render(countries=sorted_countries)
+    content = template.render(countries=sorted_countries, p=provenance, unlisted=unlisted)
 
     with open(path, "w") as f:
         f.write(content)
 
 
+
+
+def write_sha256sums(output_dir: Path) -> None:
+    """Write sha256sums.txt for all top-level files except itself."""
+    lines = [
+        f"{calculate_file_hash(f)}  {f.name}"
+        for f in sorted(output_dir.iterdir())
+        if f.is_file() and not f.name.startswith('.') and f.name != "sha256sums.txt"
+    ]
+    (output_dir / "sha256sums.txt").write_text("\n".join(lines) + "\n")
+
+
+def read_bytes(source: str) -> bytes:
+    """Read a local path or an http(s) URL."""
+    if source.startswith(("http://", "https://")):
+        response = requests.get(source, timeout=120, headers=HTTP_HEADERS)
+        response.raise_for_status()
+        return response.content
+    return Path(source).read_bytes()
+
+
+def archive_transitous_config(base_url: str, output_dir: Path, verbose: bool = True) -> None:
+    """
+    Save Transitous' config.yml and bundle its scripts/*.lua into
+    transitous_scripts.zip, if the source directory has them.
+    """
+    response = requests.get(f"{base_url}config.yml", timeout=60, headers=HTTP_HEADERS)
+    if response.status_code == 200:
+        (output_dir / "config.yml").write_bytes(response.content)
+        if verbose:
+            print("✓ Saved config.yml")
+    elif verbose:
+        print(f"ℹ No config.yml in source (HTTP {response.status_code})")
+
+    response = requests.get(f"{base_url}scripts/", timeout=60, headers=HTTP_HEADERS)
+    if response.status_code != 200:
+        if verbose:
+            print(f"ℹ No scripts/ folder in source (HTTP {response.status_code})")
+        return
+    names = list_subdirectory_files(response.text, ".lua")
+    if not names:
+        return
+    with zipfile.ZipFile(output_dir / "transitous_scripts.zip", "w", zipfile.ZIP_DEFLATED) as zf:
+        for name in names:
+            r = requests.get(f"{base_url}scripts/{urllib.parse.quote(name)}", timeout=60, headers=HTTP_HEADERS)
+            r.raise_for_status()
+            # Fixed timestamp keeps the ZIP reproducible
+            zf.writestr(zipfile.ZipInfo(f"scripts/{name}"), r.content, compress_type=zipfile.ZIP_DEFLATED)
+    if verbose:
+        print(f"✓ Bundled {len(names)} Lua scripts into transitous_scripts.zip")
 
 
 def process_shard(
@@ -441,11 +566,18 @@ def download_all_feeds(
     country: Optional[str] = None,
     shard_filter: Optional[str] = None,
     dry_run: bool = False,
-    verbose: bool = True
+    verbose: bool = True,
+    base_url: str = DIRECTORY_URL,
+    snapshot_date: Optional[str] = None,
+    variant: str = "processed",
+    license_source: Optional[str] = None,
+    max_workers: int = 4,
+    license_origin: Optional[str] = None,
+    config_base_url: Optional[str] = None,
 ) -> tuple[int, int]:
     """
     Download all allowed GTFS feeds to a local directory.
-    
+
     Args:
         output_dir: Directory to save feeds
         limit: Total limit on number of feeds to download
@@ -453,28 +585,62 @@ def download_all_feeds(
         shard_filter: Optional shard filename to filter (e.g. 'feeds_abc.zip')
         dry_run: If True, only print what would be done
         verbose: If True, print progress information
-        
+        base_url: Directory listing to archive (Transitous API or a dated
+            mirror snapshot); must end with '/'
+        snapshot_date: Date the feeds were captured (YYYY-MM-DD); defaults to today
+        variant: 'processed' or 'raw' feeds (see VARIANT_DESCRIPTIONS)
+        license_source: Path or URL of the licence list; defaults to
+            `<base_url>license.json`
+        max_workers: Number of shards downloaded in parallel
+        license_origin: Where a local licence-list copy came from (URL and
+            date); recorded instead of the local path
+        config_base_url: Where to take config.yml and scripts/ from
+            (default: base_url)
+
     Returns:
         Tuple of (count_success, count_failed)
     """
+    if variant not in VARIANT_DESCRIPTIONS:
+        raise ValueError(f"variant must be one of {sorted(VARIANT_DESCRIPTIONS)}")
+    if not base_url.endswith('/'):
+        base_url += '/'
+    license_source = license_source or f"{base_url}license.json"
+    # A local copy is recorded by its origin, never by its local path
+    if license_origin is None:
+        license_origin = license_source if license_source.startswith(("http://", "https://")) else Path(license_source).name
+    provenance = {
+        "snapshot_date": snapshot_date or datetime.now().strftime('%Y-%m-%d'),
+        "source_url": base_url,
+        "variant": variant,
+        "variant_description": VARIANT_DESCRIPTIONS[variant],
+        "license_source": license_origin,
+        "archived_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+    }
+
     if verbose:
-        print("Discovering feeds from directory and license.json...")
-    
+        print(f"Discovering feeds in {base_url} ({variant}); licence list: {license_source}")
+
     try:
         # Phase 1: Discovery & Enrichment
-        html = fetch_directory_index()
+        html = fetch_directory_index(base_url)
         discovered_files = parse_directory_listing(html)
-        license_data = fetch_license_json()
-        
+        license_bytes = read_bytes(license_source)
+        import json
+        license_data = json.loads(license_bytes)
+        provenance["license_sha256"] = hashlib.sha256(license_bytes).hexdigest()
+
         # Get allowed feeds from license.json as baseline
         allowed_feeds_baseline = get_allowed_feeds(license_data)
-        
+
         # Enrich discovered files with baseline metadata
-        all_feeds = enrich_file_metadata(discovered_files, allowed_feeds_baseline)
-        
-    except requests.RequestException as e:
+        all_feeds = enrich_file_metadata(discovered_files, allowed_feeds_baseline, base_url=base_url)
+
+    except (requests.RequestException, OSError, ValueError) as e:
         print(f"❌ Failed to fetch discovery or license data: {e}")
         return 0, 0
+
+    provenance["files_in_listing"] = len(discovered_files)
+    provenance["files_not_in_license_list"] = sum(1 for f in all_feeds if not f.get("in_license_list"))
     
     # Filter by country if specified
     if country:
@@ -521,14 +687,14 @@ def download_all_feeds(
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     
-    # Download raw license.json for attribution
-    license_path = output_dir / "license.json"
-    try:
-        download_file(LICENSE_JSON_URL, license_path, progress=False)
-        if verbose:
-            print("✓ Downloaded license.json")
-    except Exception as e:
-        print(f"⚠ Warning: Could not download license.json: {e}")
+    # Keep the exact licence-list bytes used for attribution
+    (output_dir / "license.json").write_bytes(license_bytes)
+    if verbose:
+        print("✓ Saved license.json")
+
+    # Transitous import configuration and Lua scripts, when the source has them
+    # (processed mirror snapshots and the live API do; raw mirror snapshots do not)
+    archive_transitous_config(config_base_url or base_url, output_dir, verbose=verbose)
 
     # Copy download scripts
     import shutil
@@ -566,7 +732,7 @@ def download_all_feeds(
 
     # Using ThreadPoolExecutor for shard-level parallelism
     # Max workers set to 4 to avoid overwhelming the server/disk
-    with ThreadPoolExecutor(max_workers=4) as executor:
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
         futures = {
             executor.submit(process_shard, shard, feeds, output_dir, verbose): shard 
             for shard, feeds in shards.items()
@@ -598,7 +764,8 @@ def download_all_feeds(
     # Save datapackage.json
     datapackage_path = output_dir / "datapackage.json"
     try:
-        generate_datapackage_json(datapackage_path, downloaded_feeds_metadata, shard_files, output_dir)
+        generate_datapackage_json(datapackage_path, downloaded_feeds_metadata, shard_files, output_dir,
+                                  provenance=provenance)
         if verbose:
             print("✓ Generated datapackage.json")
     except Exception as e:
@@ -616,7 +783,7 @@ def download_all_feeds(
     # Generate README 
     readme_path = output_dir / "00_README.md"
     try:
-        generate_readme(readme_path, success_count, total_size)
+        generate_readme(readme_path, success_count, total_size, provenance=provenance)
         if verbose:
             print("✓ Generated 00_README.md")
     except Exception as e:
@@ -625,11 +792,16 @@ def download_all_feeds(
     # Generate LICENSE.md snapshot
     license_md_path = output_dir / "01_LICENSE.md"
     try:
-        generate_license_md(license_md_path, all_feeds)
+        generate_license_md(license_md_path, all_feeds, provenance=provenance)
         if verbose:
             print("✓ Generated 01_LICENSE.md")
     except Exception as e:
         print(f"⚠ Warning: Could not generate LICENSE.md: {e}")
+
+    # Checksums of every published file (verify with `sha256sum -c sha256sums.txt`)
+    write_sha256sums(output_dir)
+    if verbose:
+        print("✓ Generated sha256sums.txt")
 
     if verbose:
         print(f"\n{'=' * 40}")
@@ -683,24 +855,96 @@ def main():
         action="store_true",
         help="Suppress progress output"
     )
-    
+    parser.add_argument(
+        "--mirror-snapshot",
+        metavar="YYYY-MM-DD",
+        default=None,
+        help=f"Archive a dated weekly snapshot from {MIRROR_BASE_URL} instead of the live Transitous API"
+    )
+    parser.add_argument(
+        "--live-raw",
+        action="store_true",
+        help=f"Archive the live unprocessed feeds ({RAW_DIRECTORY_URL}) with the live licence list, config and scripts"
+    )
+    parser.add_argument(
+        "--base-url",
+        default=None,
+        help="Archive another directory listing (advanced; overrides --mirror-snapshot)"
+    )
+    parser.add_argument(
+        "--snapshot-date",
+        default=None,
+        help="Capture date recorded in the package (default: mirror date or today)"
+    )
+    parser.add_argument(
+        "--variant",
+        choices=sorted(VARIANT_DESCRIPTIONS),
+        default=None,
+        help=f"Processed or raw feeds (default: processed; for mirror snapshots raw from {MIRROR_RAW_SINCE})"
+    )
+    parser.add_argument(
+        "--license-json",
+        default=None,
+        help="Path or URL of the licence list (required for raw mirror snapshots, which have none)"
+    )
+    parser.add_argument(
+        "--license-origin",
+        default=None,
+        help="Where a local --license-json copy came from, e.g. 'https://api.transitous.org/gtfs/license.json (Last-Modified 2026-11-30 03:08:48 GMT)'"
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help="Shards downloaded in parallel (default: 4 for the API, 1 for the mirror)"
+    )
+
     args = parser.parse_args()
-    
+
+    base_url = DIRECTORY_URL
+    snapshot_date = args.snapshot_date
+    variant = args.variant or "processed"
+    workers = args.workers or 4
+    if args.mirror_snapshot:
+        datetime.strptime(args.mirror_snapshot, "%Y-%m-%d")  # validate
+        base_url = f"{MIRROR_BASE_URL}{args.mirror_snapshot}/"
+        snapshot_date = snapshot_date or args.mirror_snapshot
+        variant = args.variant or ("raw" if args.mirror_snapshot >= MIRROR_RAW_SINCE else "processed")
+        workers = args.workers or 1  # a volunteer's server: one stream at a time
+    license_json = args.license_json
+    config_base_url = None
+    if args.live_raw:
+        if args.mirror_snapshot:
+            parser.error("--live-raw and --mirror-snapshot are mutually exclusive")
+        base_url = RAW_DIRECTORY_URL
+        variant = "raw"
+        license_json = license_json or f"{DIRECTORY_URL}license.json"
+        config_base_url = DIRECTORY_URL
+    if args.base_url:
+        base_url = args.base_url
+
     success, failed = download_all_feeds(
         output_dir=args.output_dir,
         limit=args.limit,
         country=args.country,
         shard_filter=args.shard,
         dry_run=args.dry_run,
-        verbose=not args.quiet
+        verbose=not args.quiet,
+        base_url=base_url,
+        snapshot_date=snapshot_date,
+        variant=variant,
+        license_source=license_json,
+        max_workers=workers,
+        license_origin=args.license_origin,
+        config_base_url=config_base_url,
     )
+    if failed:
+        print(f"❌ {failed} feeds failed to download; the package is incomplete.")
+        sys.exit(1)
     
     if success == 0 and not args.dry_run:
-        # If we expected downloads but got none, that might be an error
-        # But if total feeds was 0, that's just empty state. 
-        # For CI, we generally want to know if it worked.
-        # Let's consider 0 success as failure if dry_run was false.
-        pass
+        print("❌ No feeds were archived (discovery failed or the filters matched nothing).")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

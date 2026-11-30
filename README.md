@@ -27,7 +27,7 @@ This project uses a [fork of the `zen` library](https://github.com/e-kotov/zen/t
 We are tracking the upstream pull request here: [Open-Earth-Monitor/zen#14](https://github.com/Open-Earth-Monitor/zen/pull/14).
 Once merged, we should revert to the official package.
 
-GitHub Actions is set up to run automatically on schedule (daily).
+GitHub Actions (`.github/workflows/archive.yml`) builds one Zenodo version per run. There are two Zenodo records: **processed feeds** (`https://api.transitous.org/gtfs/`) and **unprocessed source feeds** (`https://api.transitous.org/source-data/raw/`). The monthly schedule archives both; it stays disabled until the 2026 backfill from the weekly mirror is published.
 1.  **Trigger:** GitHub Actions (Cron Schedule).
 2.  **Fetch:** Download GTFS feeds from `https://api.transitous.org/gtfs/` (Directory-based discovery).
 3.  **Package:** Bundle feeds + License Metadata + Readme.
@@ -166,9 +166,26 @@ uv run python -m src.archive -o dist/archive --shard feeds_abc.zip
 uv run python src/zenodo_upload.py dist/archive --sandbox --publish
 ```
 
+### Archive Live Unprocessed Feeds
+```bash
+uv run python -m src.archive -o dist/raw --live-raw
+```
+
+### Archive a Weekly Mirror Snapshot (Backfill)
+```bash
+# Processed feeds (mirror snapshots before 2026-10-07)
+uv run python -m src.archive -o dist/2026-01-19 --mirror-snapshot 2026-01-19
+# Raw snapshots carry no license.json: pass the matching licence list and its origin
+uv run python -m src.archive -o dist/2026-11-30 --mirror-snapshot 2026-11-30 \
+  --license-json license-api-gtfs-20261130.json \
+  --license-origin "https://api.transitous.org/gtfs/license.json (Last-Modified Mon, 30 Nov 2026 03:08:48 GMT)"
+```
+Backfill **oldest snapshot first, one run at a time**: Zenodo makes the last-created version "latest", and an upload fails while the previous version is still an unpublished draft. In GitHub Actions, run the workflow with `source=mirror` and `mirror_snapshot=YYYY-MM-DD`; without `upload` it only builds and verifies.
+
 ### Upload New Version (Production)
 ```bash
-export ZENODO_CONCEPT_ID=12345  # Your concept DOI ID
+export ZENODO_CONCEPT_ID_PROCESSED=12345  # concept ID of the processed-feeds record
+export ZENODO_CONCEPT_ID_RAW=67890        # concept ID of the raw-feeds record
 uv run python src/zenodo_upload.py dist/archive --publish
 ```
 
@@ -204,7 +221,8 @@ Create a `.env` file in the project root:
 ```env
 ZENODO_TOKEN=your_api_token_here
 ZENODO_SANDBOX=true  # Optional: use Sandbox by default
-ZENODO_CONCEPT_ID=428108  # Optional: default concept for versioning
+ZENODO_CONCEPT_ID_PROCESSED=  # Optional: concept of the processed-feeds record
+ZENODO_CONCEPT_ID_RAW=        # Optional: concept of the raw-feeds record
 ```
 
 The scripts automatically load these via `python-dotenv`.

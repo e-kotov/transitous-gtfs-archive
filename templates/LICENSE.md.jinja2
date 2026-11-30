@@ -7,10 +7,14 @@ SPDX-License-Identifier: CC0-1.0
 
 Transitous uses data from public sources in the GTFS file format.
 
+{%- if p.variant == "raw" %}
+The feeds in this snapshot are the files as Transitous downloaded them from their sources, before Transitous processing.
+{%- else %}
 We process the data to make sure it is syntactically and (mostly) semantically correct, and make the resulting GTFS files available for use again.
 
 If necessary, we remove parts of the data from a source if it overlaps with a better source.
 Therefore the processed version does not necessarily cover the same area as the original. Only use it in combination with the other files for the region.
+{%- endif %}
 
 Data from [OpenStreetMap](http://www.openstreetmap.org/copyright) is used directly and indirectly for street routing, geocoding, map tiles and stops and lines metadata.
 
@@ -62,8 +66,19 @@ It contains information under copyright of
 {%- endif %}
 
 - [Original File]({{ feed.source }})
-- [Processed File](https://api.transitous.org/gtfs/{{ feed.filename }})
+- Archived as `{{ feed.filename }}`
       {%- endfor %}
     {%- endfor %}
   {%- endfor %}
 {%- endfor %}
+{%- if unlisted %}
+
+
+## Files without a licence-list entry
+
+These {{ unlisted|length }} files were in the source folder but are not listed in this snapshot's `license.json`, so no attribution or licence information is recorded for them here. Check the source's current licence before reuse.
+
+{% for f in unlisted %}
+- `{{ f }}`
+{%- endfor %}
+{%- endif %}

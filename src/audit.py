@@ -7,6 +7,7 @@ can be redistributed in our archive.
 """
 
 import requests
+from . import HTTP_HEADERS
 from typing import Optional, List, Dict, Any
 
 # Transitous API endpoints
@@ -33,7 +34,7 @@ def fetch_license_json(url: str = LICENSE_JSON_URL) -> List[Dict[str, Any]]:
     Raises:
         requests.RequestException: If the request fails
     """
-    response = requests.get(url, timeout=30)
+    response = requests.get(url, timeout=30, headers=HTTP_HEADERS)
     response.raise_for_status()
     # The API returns a list of feeds directly
     return response.json()
