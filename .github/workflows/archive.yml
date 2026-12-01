@@ -192,12 +192,28 @@ jobs:
           ZENODO_CONCEPT_DOI_RAW: ${{ vars.ZENODO_CONCEPT_DOI_RAW }}
           ZENODO_SANDBOX: ${{ vars.ZENODO_SANDBOX || 'false' }}
           PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
+          PYTHONUNBUFFERED: "1"
           NEW_RECORD: ${{ inputs.new_record || 'false' }}
         run: |
           set -- ./output/feeds
           if [ "$PUBLISH" = "true" ]; then set -- "$@" --publish; fi
           if [ "$NEW_RECORD" = "true" ]; then set -- "$@" --new-record; fi
-          uv run python -m src.zenodo_upload "$@" --result-json output/upload-result.json
+          uv run python -m src.zenodo_upload "$@" --result-json output/upload-result.json --draft-file output/open-draft.txt
+
+      # A cancelled or timed-out job kills the uploader before it can clean up,
+      # and an open draft blocks every later version (seen in the sandbox
+      # rehearsal). This step still runs after cancellation and discards it.
+      - name: Discard Interrupted Draft
+        if: ${{ (cancelled() || failure()) && (github.event_name == 'schedule' || inputs.upload) }}
+        env:
+          ZENODO_TOKEN: ${{ secrets.ZENODO_TOKEN }}
+          ZENODO_SANDBOX: ${{ vars.ZENODO_SANDBOX || 'false' }}
+        run: |
+          if [ -f output/open-draft.txt ]; then
+            uv run python -m src.zenodo_upload --discard-draft "$(cat output/open-draft.txt)"
+          else
+            echo "No open draft."
+          fi
 
       - name: Validate Stamped Metadata
         if: ${{ github.event_name == 'schedule' || (inputs.upload && inputs.publish) }}

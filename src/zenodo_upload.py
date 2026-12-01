@@ -99,14 +99,16 @@ class Zenodo:
                 return out
             page += 1
 
-    def discard(self, rid: str) -> None:
+    def discard(self, rid: str) -> bool:
         """Delete an unpublished draft; report, never raise, so the original error stays visible."""
         try:
             self._call("DELETE", f"/records/{rid}/draft")
-            print(f"Discarded draft {rid}")
+            print(f"Discarded draft {rid}", flush=True)
+            return True
         except RuntimeError as e:
             print(f"Could not discard draft {rid} ({e}). Discard it on Zenodo or run "
-                  f"zenodo_upload --discard-draft {rid} before the next upload.")
+                  f"zenodo_upload --discard-draft {rid} before the next upload.", flush=True)
+            return False
 
     def is_published(self, rid: str) -> bool:
         try:
@@ -206,7 +208,10 @@ def build_metadata(prov: Dict, summary: Dict, companion_doi: Optional[str] = Non
 
 def upload_directory(directory: Path, base: str, token: str, concept_id: Optional[str],
                      publish: bool = False, companion_doi: Optional[str] = None,
-                     new_record: bool = False, allow_older: bool = False) -> Dict:
+                     new_record: bool = False, allow_older: bool = False,
+                     draft_file: Optional[Path] = None) -> Dict:
+    """Upload one version. `draft_file` holds the ID of the draft while it is
+    open, so a step that runs after a cancelled or killed job can discard it."""
     directory = Path(directory)
     prov = metadata.read_provenance(directory)
     zen = Zenodo(base, token)
@@ -236,22 +241,31 @@ def upload_directory(directory: Path, base: str, token: str, concept_id: Optiona
 
     draft = zen.new_version(concept_id) if concept_id else zen.new_record()
     rid = str(draft["id"])
-    print(f"::notice::Zenodo draft {rid} created" if os.environ.get("GITHUB_ACTIONS") else f"Draft {rid} created")
+    if draft_file:
+        Path(draft_file).write_text(rid + "\n", encoding="utf-8")
+    print(f"::notice::Zenodo draft {rid} created" if os.environ.get("GITHUB_ACTIONS") else f"Draft {rid} created",
+          flush=True)
 
     def on_term(signum, frame):   # a cancelled or timed-out Actions job gets SIGTERM
         raise KeyboardInterrupt(f"signal {signum}")
     old_handler = signal.signal(signal.SIGTERM, on_term)
     try:
-        return _fill_draft(zen, directory, prov, draft, rid, base, concept_id, publish, companion_doi, files)
+        result = _fill_draft(zen, directory, prov, draft, rid, base, concept_id, publish, companion_doi, files)
     except BaseException:
         if publish and zen.is_published(rid):
             print(f"Publishing reported an error, but record {rid} is published; keeping it.")
+            if draft_file:
+                Path(draft_file).unlink(missing_ok=True)
             raise
-        print(f"Upload failed; discarding draft {rid} so it does not block the next run")
-        zen.discard(rid)
+        print(f"Upload failed; discarding draft {rid} so it does not block the next run", flush=True)
+        if zen.discard(rid) and draft_file:
+            Path(draft_file).unlink(missing_ok=True)
         raise
     finally:
         signal.signal(signal.SIGTERM, old_handler)
+    if draft_file:   # published, or deliberately left as a draft for review
+        Path(draft_file).unlink(missing_ok=True)
+    return result
 
 
 def upload_files(directory: Path) -> list:
@@ -320,6 +334,8 @@ def main():
                     help="start a new record (only for the first version of a variant)")
     ap.add_argument("--allow-older", action="store_true", help=argparse.SUPPRESS)  # tests only
     ap.add_argument("--result-json", type=Path, help="write record ID, concept ID and DOI to this file")
+    ap.add_argument("--draft-file", type=Path,
+                    help="keep the open draft's ID in this file until the upload ends (for cleanup after a kill)")
     args = ap.parse_args()
 
     token = os.environ.get("ZENODO_TOKEN")
@@ -341,7 +357,8 @@ def main():
     companion = os.environ.get(f"ZENODO_CONCEPT_DOI_{other}")
     try:
         result = upload_directory(args.directory, base, token,
-                                  concept, args.publish, companion, args.new_record, args.allow_older)
+                                  concept, args.publish, companion, args.new_record, args.allow_older,
+                                  args.draft_file)
     except Exception as e:
         sys.exit(f"Upload failed: {e}")
     print(result)
