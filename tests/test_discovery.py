@@ -71,6 +71,7 @@ def test_enrich_file_metadata():
 MIRROR_HTML = """<html><body><pre><a href="../">../</a>
 <a href="ad_Andorra-Bus.gtfs.zip">ad_Andorra-Bus.gtfs.zip</a>                            29-Nov-2026 10:14              258348
 <a href="it_trenitalia.netex.zip">it_trenitalia.netex.zip</a>                            29-Nov-2026 03:00            99999999
+<a href="land-polygons-complete-4326.zip">land-polygons-complete-4326.zip</a>            01-Nov-2026 02:00           900000000
 <a href="li_LIEmobil.gtfs.zip">li_LIEmobil.gtfs.zip</a>                               28-Nov-2026 02:00             1234567
 </pre></body></html>"""
 

@@ -53,8 +53,9 @@ def parse_directory_listing(html: str) -> List[Dict]:
             continue
             
         # Feed archives: GTFS, plus the few NeTEx feeds Transitous serves
-        # (e.g. fr_horaires-sncf.netex.zip, it_trenitalia.netex.zip)
-        if not href.endswith('.zip'):
+        # (e.g. fr_horaires-sncf.netex.zip). Other ZIPs in the folder, such as
+        # land-polygons-complete-4326.zip (OSM map data), are not timetables.
+        if not href.endswith(('.gtfs.zip', '.netex.zip')):
             continue
 
         filename = urllib.parse.unquote(href)

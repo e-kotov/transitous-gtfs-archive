@@ -111,3 +111,49 @@ def test_select_filters():
     assert names(_args(bbox="7.3,51.4,7.6,51.6")) == ["de_DELFI.gtfs.zip"]   # Dortmund
     assert names(_args(active_on="2026-07-01")) == []
     assert names(_args(active_on="2026-03-15")) == ["de_DELFI.gtfs.zip"]
+
+
+def test_download_resumes_after_broken_connection(tmp_path):
+    """A server that drops the first transfer halfway: the file must still complete."""
+    import http.server
+    import threading
+    from src.archive import download_file
+
+    payload = bytes(range(256)) * 4096          # 1 MiB
+    calls = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            rng = self.headers.get("Range")
+            start = int(rng.split("=")[1].split("-")[0]) if rng else 0
+            calls.append(start)
+            body = payload[start:]
+            self.send_response(206 if rng else 200)
+            if rng:
+                self.send_header("Content-Range", f"bytes {start}-{len(payload) - 1}/{len(payload)}")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if len(calls) == 1:                     # first transfer: stop halfway
+                self.wfile.write(body[: len(body) // 2])
+                self.wfile.flush()
+                self.connection.shutdown(2)
+                return
+            self.wfile.write(body)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        import src.archive as archive
+        archive.RETRY_DELAY = 0
+        dest = tmp_path / "x.gtfs.zip"
+        digest = download_file(f"http://127.0.0.1:{server.server_port}/x", dest)
+    finally:
+        server.shutdown()
+    assert dest.read_bytes() == payload
+    assert digest == hashlib.sha256(payload).hexdigest()
+    assert calls[0] == 0 and calls[1] > 0        # second request resumed, did not restart

@@ -95,58 +95,55 @@ def parse_http_date(date_str: str) -> Optional[tuple[int, int, int, int, int, in
         return None
 
 
-def download_file(url: str, dest_path: Path, retries: int = MAX_RETRIES, progress: bool = False) -> Optional[str]:
+def download_file(url: str, dest_path: Path, retries: int = 8, progress: bool = False) -> Optional[str]:
     """
-    Download a file with retry logic and calculate SHA-256 checksum.
-    
-    Args:
-        url: URL to download from
-        dest_path: Local path to save file
-        retries: Number of retry attempts
-        progress: Show progress bar
-        
-    Returns:
-        SHA-256 hex string if successful, None otherwise
-    """
-    for attempt in range(retries):
-        try:
-            response = requests.get(url, stream=True, timeout=60, headers=HTTP_HEADERS)
-            response.raise_for_status()
-            
-            total_size = int(response.headers.get('content-length', 0))
-            
-            # Ensure parent directory exists
-            dest_path.parent.mkdir(parents=True, exist_ok=True)
-            
-            sha256_hash = hashlib.sha256()
-            
-            with open(dest_path, 'wb') as f:
-                if progress and total_size > 0:
-                    with tqdm(total=total_size, unit='B', unit_scale=True, desc=dest_path.name) as pbar:
-                        for chunk in response.iter_content(chunk_size=CHUNK_SIZE):
-                            if chunk:
-                                f.write(chunk)
-                                sha256_hash.update(chunk)
-                                pbar.update(len(chunk))
-                else:
-                    for chunk in response.iter_content(chunk_size=CHUNK_SIZE):
-                        if chunk:
-                            f.write(chunk)
-                            sha256_hash.update(chunk)
+    Download a file, resuming with HTTP Range requests after a broken
+    connection, and return its SHA-256 (None if it never completes).
 
-            # Content-Length is gzip-free here (ZIP files are not re-encoded); a short
-            # body means a truncated transfer
-            if total_size and dest_path.stat().st_size != total_size:
-                raise requests.RequestException(
-                    f"truncated: {dest_path.stat().st_size} of {total_size} bytes")
-            return sha256_hash.hexdigest()
-            
+    Very large feeds (e.g. the 2 GB British feed) can lose the connection
+    mid-transfer; restarting from zero would fail the same way each time.
+    The hash is computed over the finished file.
+    """
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    if dest_path.exists():
+        dest_path.unlink()
+    total = None
+    for attempt in range(retries):
+        have = dest_path.stat().st_size if dest_path.exists() else 0
+        headers = dict(HTTP_HEADERS)
+        if have:
+            headers["Range"] = f"bytes={have}-"
+        try:
+            response = requests.get(url, stream=True, timeout=60, headers=headers)
+            if have and response.status_code == 200:
+                have = 0                       # server ignored Range: start over
+            elif response.status_code == 416 and total == have:
+                break                          # already complete
+            response.raise_for_status()
+            if response.status_code == 206:
+                total = int(response.headers["content-range"].rsplit("/", 1)[1])
+            else:
+                total = int(response.headers.get("content-length", 0)) or None
+            with open(dest_path, "ab" if have else "wb") as f:
+                for chunk in response.iter_content(chunk_size=1 << 16):
+                    if chunk:
+                        f.write(chunk)
+            size = dest_path.stat().st_size
+            if total is None or size == total:
+                break
+            raise requests.RequestException(f"incomplete: {size} of {total} bytes")
         except requests.RequestException as e:
-            print(f"  ⚠ Attempt {attempt + 1}/{retries} failed: {e}")
-            if attempt < retries - 1:
-                time.sleep(RETRY_DELAY)
-    
-    return None
+            print(f"  ⚠ {dest_path.name}: attempt {attempt + 1}/{retries} failed ({e}); resuming")
+            time.sleep(min(RETRY_DELAY * (attempt + 1), 60))
+    else:
+        return None
+    if total is not None and dest_path.stat().st_size != total:
+        return None
+    h = hashlib.sha256()
+    with open(dest_path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
 
 
 def generate_license_md(path: Path, feeds: list, provenance: Optional[Dict] = None):

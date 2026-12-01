@@ -166,9 +166,11 @@ jobs:
           uvx --quiet cffconvert --validate -i CITATION.cff
 
       - name: Keep Metadata for Inspection
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: metadata-${{ matrix.source }}
+          if-no-files-found: ignore
           path: |
             output/feeds/*
             !output/feeds/feeds_*.zip
