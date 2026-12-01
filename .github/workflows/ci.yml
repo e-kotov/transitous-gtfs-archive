@@ -36,17 +36,21 @@ jobs:
           sed 's#^ZENODO_URL=.*#ZENODO_URL="https://sandbox.zenodo.org"#' src/download_all.sh > dl.sh
           sh dl.sh "$SANDBOX_RECORD" all
 
-  # Sparse checkout of src/ only: the repository has file names Windows cannot
-  # hold (".agent/...:..."). Tests this commit's scripts against the sandbox record.
+  # No checkout: Windows cannot hold some file names in this repository
+  # (".agent/...:..."), even with a sparse checkout. The job downloads this
+  # commit's scripts instead and tests them against the sandbox record.
   download-windows:
     runs-on: windows-latest
+    env:
+      SRC: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/src
     steps:
-      - uses: actions/checkout@v4
-        with:
-          sparse-checkout: src
       - name: Python client of this commit
         shell: pwsh
         run: |
+          New-Item -ItemType Directory -Force src | Out-Null
+          foreach ($f in "transitous_archive.py", "download_all.ps1") {
+            Invoke-WebRequest -UseBasicParsing -OutFile "src/$f" "$env:SRC/$f"
+          }
           python src/transitous_archive.py get --sandbox --concept $env:SANDBOX_CONCEPT --date 2026-11-30 --country MD --out got
           if ($LASTEXITCODE -ne 0) { exit 1 }
           if ((Get-ChildItem got/2026-11-30/*.zip).Count -ne 3) { exit 1 }
