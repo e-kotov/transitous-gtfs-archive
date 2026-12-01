@@ -17,9 +17,13 @@ from concurrent.futures import ThreadPoolExecutor
 
 import requests
 from . import HTTP_HEADERS
+from . import metadata
+from .feedstats import gtfs_stats
 import zipfile
 import urllib.parse
 import hashlib
+import shutil
+import struct
 from tqdm import tqdm
 
 from .audit import get_allowed_feeds, LICENSE_JSON_URL
@@ -140,200 +144,6 @@ def download_file(url: str, dest_path: Path, retries: int = MAX_RETRIES, progres
     return None
 
 
-def generate_readme(path: Path, feed_count: int, total_size: str, provenance: Optional[Dict] = None):
-    """
-    Generate a README file to serve as the default preview on Zenodo.
-
-    Args:
-        path: Path to save the README
-        feed_count: Total number of feeds available in this snapshot
-        total_size: Human-readable total size of all downloaded files
-        provenance: Snapshot date, source, variant and licence-list source
-    """
-    provenance = provenance or {}
-    # Load template
-    from jinja2 import Environment, FileSystemLoader
-    
-    # Assuming templates are in 'templates' dir relative to root or we find them relative to script
-    # This script is in src/, so templates is ../templates
-    template_dir = Path(__file__).parent.parent / "templates"
-    env = Environment(loader=FileSystemLoader(template_dir))
-    template = env.get_template("README.md.jinja2")
-    
-    content = template.render(
-        snapshot_date=provenance.get("snapshot_date") or time.strftime('%Y-%m-%d'),
-        feed_count=feed_count,
-        total_size=total_size,
-        p=provenance,
-    )
-
-    with open(path, "w") as f:
-        f.write(content)
-
-
-def generate_catalog_csv(path: Path, feeds: list):
-    """
-    Generate a CSV catalog file with rich metadata for all downloaded feeds.
-    Follows Frictionless Tabular Data Resource conventions.
-    
-    Args:
-        path: Path to save the CSV file
-        feeds: List of feed dictionaries (from downloaded_feeds_metadata)
-    """
-    import csv
-    
-    # Sort by archive_filename for deterministic output
-    sorted_feeds = sorted(feeds, key=lambda x: x.get('archive_filename', ''))
-    
-    fieldnames = [
-        'archive_filename',
-        'sha256_checksum', 
-        'shard_file',
-        'feed_name',
-        'country_code',
-        'country_name',
-        'license_spdx',
-        'source_url',
-        'source_last_modified',
-        'in_license_list'
-    ]
-    
-    with open(path, "w", newline='') as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
-        writer.writeheader()
-        
-        for feed in sorted_feeds:
-            # Only include feeds that were successfully downloaded
-            if feed.get('checksum') and feed.get('archive_filename'):
-                writer.writerow({
-                    'archive_filename': feed.get('archive_filename', ''),
-                    'sha256_checksum': feed.get('checksum', ''),
-                    'shard_file': feed.get('shard_file', ''),
-                    'feed_name': feed.get('human_name') or feed.get('name', ''),
-                    'country_code': feed.get('country_code', ''),
-                    'country_name': feed.get('country_name', ''),
-                    'license_spdx': feed.get('spdx_license_identifier', ''),
-                    'source_url': feed.get('source', ''),
-                    'source_last_modified': feed.get('source_last_modified', ''),
-                    'in_license_list': 'true' if feed.get('in_license_list') else 'false'
-                })
-
-
-def calculate_file_hash(path: Path) -> str:
-    """Calculate SHA-256 hash of a file."""
-    sha256_hash = hashlib.sha256()
-    with open(path, "rb") as f:
-        for byte_block in iter(lambda: f.read(4096), b""):
-            sha256_hash.update(byte_block)
-    return sha256_hash.hexdigest()
-
-
-def generate_datapackage_json(path: Path, feeds: list, shards: list, base_dir: Path,
-                              provenance: Optional[Dict] = None):
-    """
-    Generate a Frictionless Data Package descriptor (datapackage.json).
-
-    Args:
-        path: Path to save the datapackage.json
-        feeds: List of feed dictionaries (for metadata)
-        shards: List of shard filenames present in the archive
-        base_dir: Directory containing the shard files
-        provenance: Snapshot date, source, variant and licence-list source
-    """
-    import json
-    provenance = provenance or {}
-
-    # Define the schema for catalog.csv
-    catalog_schema = {
-        "fields": [
-            {"name": "archive_filename", "type": "string", "description": "Filename of the feed within its shard"},
-            {"name": "sha256_checksum", "type": "string", "description": "SHA-256 hash of the feed file"},
-            {"name": "shard_file", "type": "string", "description": "Name of the shard ZIP containing this feed"},
-            {"name": "feed_name", "type": "string", "description": "Human-readable name of the feed/agency"},
-            {"name": "country_code", "type": "string", "description": "ISO country code"},
-            {"name": "country_name", "type": "string", "description": "Full country name"},
-            {"name": "license_spdx", "type": "string", "description": "SPDX license identifier if known"},
-            {"name": "source_url", "type": "string", "format": "uri", "description": "Original source URL of the feed"},
-            {"name": "source_last_modified", "type": "string", "description": "Last-Modified time of the file in the source directory listing (dd-Mon-yyyy HH:MM, server time)"},
-            {"name": "in_license_list", "type": "boolean", "description": "Whether the snapshot's license.json lists this file; unlisted files carry no attribution metadata and may be stale leftovers on the Transitous server"}
-        ],
-        "primaryKey": ["archive_filename"]
-    }
-    
-    # Build resources list (v2.0 uses 'type' instead of deprecated 'profile')
-    catalog_path = base_dir / "catalog.csv"
-    resources = [
-        {
-            "name": "catalog",
-            "path": "catalog.csv",
-            "type": "table",
-            "schema": catalog_schema,
-            "description": "Index of all GTFS feeds in this archive with checksums and metadata",
-            "hash": f"sha256:{calculate_file_hash(catalog_path)}" if catalog_path.exists() else None,
-            "bytes": catalog_path.stat().st_size if catalog_path.exists() else None
-        }
-    ]
-
-    # Add shard files as data resources
-    for shard in sorted(shards):
-        shard_path = base_dir / shard
-        resources.append({
-            "name": shard.replace('.zip', '').replace('_', '-'),
-            "path": shard,
-            "mediatype": "application/zip",
-            "description": "Shard containing bundled GTFS feeds",
-            "hash": f"sha256:{calculate_file_hash(shard_path)}" if shard_path.exists() else None,
-            "bytes": shard_path.stat().st_size if shard_path.exists() else None
-        })
-
-    # Other files (licence list, Transitous config and scripts) as plain resources
-    for extra in ("license.json", "config.yml", "transitous_scripts.zip"):
-        extra_path = base_dir / extra
-        if extra_path.exists():
-            resources.append({
-                "name": extra.replace('.', '-').replace('_', '-'),
-                "path": extra,
-                "description": {
-                    "license.json": "Transitous licence and attribution list for the feeds in this snapshot",
-                    "config.yml": "Transitous/MOTIS import configuration at the time of the snapshot",
-                    "transitous_scripts.zip": "Transitous Lua preprocessing scripts at the time of the snapshot",
-                }[extra],
-                "hash": f"sha256:{calculate_file_hash(extra_path)}",
-                "bytes": extra_path.stat().st_size,
-            })
-
-    snapshot_date = provenance.get("snapshot_date") or datetime.now().strftime('%Y-%m-%d')
-    variant = provenance.get("variant", "processed")
-    sources = [{"title": f"Transitous GTFS feeds ({variant})", "path": provenance.get("source_url", DIRECTORY_URL)}]
-    if provenance.get("license_source"):
-        sources.append({"title": "Licence list", "path": provenance["license_source"]})
-    datapackage = {
-        "$schema": "https://datapackage.org/profiles/2.0/datapackage.json",
-        "name": "transitous-gtfs-archive",
-        "title": f"Transitous GTFS Archive {snapshot_date}",
-        "description": (
-            f"Snapshot of the GTFS feeds published by Transitous, captured on {snapshot_date}. "
-            + VARIANT_DESCRIPTIONS[variant]
-        ),
-        "homepage": "https://github.com/e-kotov/transitous-gtfs-archive",
-        "version": snapshot_date,
-        "created": datetime.now().isoformat() + "Z",
-        "sources": sources,
-        "transitous_snapshot": provenance,
-        "licenses": [
-            {
-                "name": "various",
-                "title": "Various - See catalog.csv and 01_LICENSE.md for details",
-                "path": "01_LICENSE.md"
-            }
-        ],
-        "resources": resources
-    }
-    
-    with open(path, "w") as f:
-        json.dump(datapackage, f, indent=2)
-
-
 def generate_license_md(path: Path, feeds: list, provenance: Optional[Dict] = None):
     """
     Generate a visual license snapshot file (LICENSE.md).
@@ -424,16 +234,6 @@ def generate_license_md(path: Path, feeds: list, provenance: Optional[Dict] = No
 
 
 
-def write_sha256sums(output_dir: Path) -> None:
-    """Write sha256sums.txt for all top-level files except itself."""
-    lines = [
-        f"{calculate_file_hash(f)}  {f.name}"
-        for f in sorted(output_dir.iterdir())
-        if f.is_file() and not f.name.startswith('.') and f.name != "sha256sums.txt"
-    ]
-    (output_dir / "sha256sums.txt").write_text("\n".join(lines) + "\n")
-
-
 def read_bytes(source: str) -> bytes:
     """Read a local path or an http(s) URL."""
     if source.startswith(("http://", "https://")):
@@ -474,6 +274,37 @@ def archive_transitous_config(base_url: str, output_dir: Path, verbose: bool = T
         print(f"✓ Bundled {len(names)} Lua scripts into transitous_scripts.zip")
 
 
+def locate_members(shard_path: Path, metas: Dict[str, Dict]) -> None:
+    """
+    Record each member's data offset and length from the written shard and
+    check that those bytes hash to the feed's SHA-256.
+
+    The offset is read from the member's local header (name and extra-field
+    lengths), not computed, because ZIP64 members carry an extra field.
+    """
+    with zipfile.ZipFile(shard_path) as zf, open(shard_path, 'rb') as raw:
+        for info in zf.infolist():
+            raw.seek(info.header_offset)
+            header = raw.read(30)
+            if header[:4] != b'PK\x03\x04':
+                raise ValueError(f"{shard_path.name}: bad local header for {info.filename}")
+            name_len, extra_len = struct.unpack('<HH', header[26:30])
+            offset = info.header_offset + 30 + name_len + extra_len
+            if info.compress_type != zipfile.ZIP_STORED or info.compress_size != info.file_size:
+                raise ValueError(f"{shard_path.name}: {info.filename} is not stored uncompressed")
+            raw.seek(offset)
+            h = hashlib.sha256()
+            left = info.file_size
+            while left:
+                block = raw.read(min(left, 1 << 20))
+                h.update(block)
+                left -= len(block)
+            meta = metas[info.filename]
+            if h.hexdigest() != meta['checksum']:
+                raise ValueError(f"{shard_path.name}: byte range of {info.filename} does not match its SHA-256")
+            meta['offset'], meta['length'] = offset, info.file_size
+
+
 def process_shard(
     shard_filename: str, 
     shard_feeds: List[Dict], 
@@ -498,65 +329,39 @@ def process_shard(
 
     for feed in shard_feeds:
         feed_name = feed.get('human_name') or feed.get('name')
-        feed_url = feed['url']
-        
-        # Determine filename: prefer 'filename' from metadata
-        url_filename = feed.get('filename')
-        if not url_filename:
-            url_filename = feed_url.split('/')[-1]
-            if not url_filename.endswith('.zip'):
-                safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in feed_name)
-                url_filename = f"{safe_name}.zip"
-        
-        url_filename = urllib.parse.unquote(url_filename)
+        url_filename = urllib.parse.unquote(feed.get('filename') or feed['url'].split('/')[-1])
         dest_path = temp_dir / url_filename
-        
-        checksum = download_file(feed_url, dest_path)
+
+        checksum = download_file(feed['url'], dest_path)
         if checksum:
             meta = feed.copy()
             meta['checksum'] = checksum
-            meta['checksum_type'] = "sha256"
             meta['shard_file'] = shard_filename
             meta['archive_filename'] = url_filename
+            meta.update(gtfs_stats(dest_path))
             downloaded_metadata.append(meta)
             current_shard_files.append((dest_path, url_filename, meta))
-        else:
-            if verbose:
-                print(f"❌ Failed to download: {feed_name}")
+        elif verbose:
+            print(f"❌ Failed to download: {feed_name}")
 
-    # Zip the shard using ZIP_STORED (0 compression)
     if current_shard_files:
         if verbose:
             print(f"📝 Bundling {len(current_shard_files)} feeds into {shard_filename}...")
-        
-        # Sort files for deterministic zip
+        # Sorted, uncompressed, fixed timestamps: identical inputs give identical bytes,
+        # and each feed's bytes are contiguous in the shard (see catalog offset/length)
         current_shard_files.sort(key=lambda x: x[1])
-        
-        # If shard zip already exists, we might want to overwrite or append.
-        # specification says "a" (append) but maybe "w" is better for fresh start per run.
-        # But sharding is stable, so "w" is likely better to avoid duplicates if re-run.
         with zipfile.ZipFile(shard_path, 'w', zipfile.ZIP_STORED) as zf:
             for file_path, arcname, meta in current_shard_files:
-                # Use source_last_modified if available
-                zip_info = zipfile.ZipInfo(arcname)
-                date_tuple = parse_http_date(meta.get('source_last_modified'))
-                if date_tuple:
-                    zip_info.date_time = date_tuple
-                else:
-                    # Fallback to current time if discovery failed to get date
-                    now = datetime.now()
-                    zip_info.date_time = (now.year, now.month, now.day, now.hour, now.minute, now.second)
-                
+                zip_info = zipfile.ZipInfo(arcname, date_time=parse_http_date(meta.get('source_last_modified'))
+                                           or (1980, 1, 1, 0, 0, 0))
                 zip_info.compress_type = zipfile.ZIP_STORED
-                
-                with open(file_path, 'rb') as f:
-                    # writestr allows us to provide ZipInfo with explicit timestamp
-                    zf.writestr(zip_info, f.read())
-        
-        # Cleanup temp files
-        import shutil
-        shutil.rmtree(temp_dir)
-        
+                size = file_path.stat().st_size
+                zip_info.file_size = size
+                with open(file_path, 'rb') as src, zf.open(zip_info, 'w', force_zip64=size >= (1 << 31)) as dst:
+                    shutil.copyfileobj(src, dst, 1 << 20)
+        locate_members(shard_path, {m['archive_filename']: m for _, _, m in current_shard_files})
+
+    shutil.rmtree(temp_dir)
     return downloaded_metadata
 
 
@@ -696,19 +501,6 @@ def download_all_feeds(
     # (processed mirror snapshots and the live API do; raw mirror snapshots do not)
     archive_transitous_config(config_base_url or base_url, output_dir, verbose=verbose)
 
-    # Copy download scripts
-    import shutil
-    scripts = ["download_data.py", "download_data.sh", "download_data.ps1", "download_data.R"]
-    for script in scripts:
-        try:
-            src_script = Path(__file__).parent / script
-            dst_script = output_dir / script
-            shutil.copy(src_script, dst_script)
-            if verbose:
-                print(f"✓ Copied {script}")
-        except Exception as e:
-             print(f"⚠ Warning: Could not copy {script}: {e}")
-
     # Process shards in parallel
     downloaded_feeds_metadata = []
     
@@ -749,59 +541,16 @@ def download_all_feeds(
     success_count = len(downloaded_feeds_metadata)
     fail_count = sum(len(feeds) for feeds in shards.values()) - success_count
     
-    # Save catalog.csv
-    catalog_csv_path = output_dir / "catalog.csv"
-    try:
-        generate_catalog_csv(catalog_csv_path, downloaded_feeds_metadata)
-        if verbose:
-            print("✓ Generated catalog.csv")
-    except Exception as e:
-        print(f"⚠ Warning: Could not generate catalog.csv: {e}")
-    
-    # Collect shard filenames for datapackage.json
-    shard_files = list(shards.keys())
-    
-    # Save datapackage.json
-    datapackage_path = output_dir / "datapackage.json"
-    try:
-        generate_datapackage_json(datapackage_path, downloaded_feeds_metadata, shard_files, output_dir,
-                                  provenance=provenance)
-        if verbose:
-            print("✓ Generated datapackage.json")
-    except Exception as e:
-        print(f"⚠ Warning: Could not generate datapackage.json: {e}")
-    
-    # Calculate total size
-    total_bytes = sum(p.stat().st_size for p in output_dir.glob("feeds_*.zip"))
-    if total_bytes >= 1024**3:
-        total_size = f"{total_bytes / 1024**3:.2f} GB"
-    elif total_bytes >= 1024**2:
-        total_size = f"{total_bytes / 1024**2:.2f} MB"
-    else:
-        total_size = f"{total_bytes / 1024:.2f} KB"
-    
-    # Generate README 
-    readme_path = output_dir / "00_README.md"
-    try:
-        generate_readme(readme_path, success_count, total_size, provenance=provenance)
-        if verbose:
-            print("✓ Generated 00_README.md")
-    except Exception as e:
-        print(f"⚠ Warning: Could not generate README: {e}")
-        
-    # Generate LICENSE.md snapshot
-    license_md_path = output_dir / "01_LICENSE.md"
-    try:
-        generate_license_md(license_md_path, all_feeds, provenance=provenance)
-        if verbose:
-            print("✓ Generated 01_LICENSE.md")
-    except Exception as e:
-        print(f"⚠ Warning: Could not generate LICENSE.md: {e}")
+    if fail_count:
+        # Do not write metadata for an incomplete package
+        return success_count, fail_count
 
-    # Checksums of every published file (verify with `sha256sum -c sha256sums.txt`)
-    write_sha256sums(output_dir)
+    provenance["feeds_archived"] = success_count
+    metadata.write_catalog(output_dir / "catalog.csv", downloaded_feeds_metadata)
+    generate_license_md(output_dir / "01_LICENSE.md", all_feeds, provenance=provenance)
+    metadata.write_all(output_dir, provenance)
     if verbose:
-        print("✓ Generated sha256sums.txt")
+        print("✓ Wrote catalog.csv, 01_LICENSE.md, README, Data Package, Croissant, CITATION.cff, scripts, sha256sums.txt")
 
     if verbose:
         print(f"\n{'=' * 40}")

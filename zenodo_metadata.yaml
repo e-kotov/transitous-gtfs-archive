@@ -1,87 +1,104 @@
-title: "Transitous GTFS Archive: {variant_title} ({version})"
-upload_type: "dataset"
+# Zenodo (InvenioRDM) metadata for both records of the Transitous GTFS Archive.
+# src/zenodo_upload.py fills {placeholders} from the version's datapackage.json
+# and sends this as the record's `metadata` (https://inveniordm.docs.cern.ch/reference/metadata/).
 
-# Per-series text. Processed and raw feeds are separate Zenodo records
-# (concept IDs in ZENODO_CONCEPT_ID_PROCESSED / ZENODO_CONCEPT_ID_RAW).
+title: "Transitous GTFS Archive: {variant_title} ({version})"
+
+resource_type: {id: dataset}
+publisher: Zenodo
+languages: [{id: eng}]
+
+creators:
+  - person_or_org: {type: organizational, name: "Transitous contributors"}
+
+contributors:
+  - person_or_org:
+      type: personal
+      given_name: Egor
+      family_name: Kotov
+      identifiers: [{scheme: orcid, identifier: "0000-0001-6690-5345"}]
+    role: {id: datacurator}
+    affiliations: [{id: "01k97gp34"}]
+  - person_or_org:
+      type: personal
+      given_name: Egor
+      family_name: Kotov
+      identifiers: [{scheme: orcid, identifier: "0000-0001-6690-5345"}]
+    role: {id: contactperson}
+    affiliations: [{id: "01k97gp34"}]
+
+rights:
+  - title: {en: "Feeds: licence stated by each publisher"}
+    description: {en: "Each feed keeps the licence its publisher stated, listed per feed in catalog.csv, license.json and 01_LICENSE.md. Some feeds state no licence."}
+  - id: cc0-1.0
+    description: {en: "Catalog, documentation and metadata files."}
+  - id: mit
+    description: {en: "Download client and scripts."}
+
+subjects:
+  - {id: "gemet:concept/6818"}    # Public transport
+  - {id: "euroscivoc:1347"}       # Public transport
+  - {id: "gemet:concept/6059"}    # Passenger transport
+  - {id: "gemet:concept/8648"}    # Transport planning
+  - {id: "euroscivoc:1339"}       # Transport planning
+  - {id: "euroscivoc:547"}        # Transport
+  - {subject: "GTFS"}
+  - {subject: "NeTEx"}
+  - {subject: "timetables"}
+  - {subject: "Transitous"}
+  - {subject: "accessibility"}
+
+related_identifiers:
+  - {identifier: "https://transitous.org", scheme: url, relation_type: {id: isderivedfrom}, resource_type: {id: dataset}}
+  - {identifier: "https://github.com/e-kotov/transitous-gtfs-archive", scheme: url, relation_type: {id: iscompiledby}, resource_type: {id: software}}
+  - {identifier: "https://github.com/public-transport/transitous/issues/1617", scheme: url, relation_type: {id: references}}
+
 variants:
   processed:
     title: "processed feeds"
-    intro: |
-      <p>Monthly snapshots of the GTFS feeds published by the
-      <a href="https://transitous.org">Transitous</a> project after its own processing
-      (gtfsclean/gtfstidy): invalid trips or agencies and parts duplicated in other feeds
-      may be removed, so a file need not cover its source's full area. Use the files of a
-      region together. A companion record holds the unprocessed feeds.</p>
+    intro: >-
+      <p>Snapshots of the public transport timetables (GTFS, a few NeTEx) collected by the
+      <a href="https://transitous.org">Transitous</a> project, in the form Transitous uses for
+      routing: cleaned with gtfsclean/gtfstidy, which may drop invalid trips or agencies and
+      parts already contained in other feeds. Use the files of a region together. A companion
+      record holds the unprocessed feeds.</p>
   raw:
     title: "unprocessed source feeds"
-    intro: |
-      <p>Monthly snapshots of the GTFS feeds as the
-      <a href="https://transitous.org">Transitous</a> project downloaded them from their
-      sources, before Transitous processing. A companion record holds the processed
-      feeds.</p>
+    intro: >-
+      <p>Snapshots of the public transport timetables (GTFS, a few NeTEx) collected by the
+      <a href="https://transitous.org">Transitous</a> project, as Transitous downloaded them
+      from their publishers, before any processing. A companion record holds the processed
+      feeds that Transitous routes on.</p>
 
-description: |
-  <p>Each version is one dated snapshot. Feeds are bundled into shards
-  (<code>feeds_*.zip</code>, by first letter of the country code) because Zenodo allows
-  at most 100 files per record; each shard contains the original feed ZIPs unchanged.</p>
+description: >-
+  <p>Each version is one dated snapshot, so the timetables valid at a past date can be
+  retrieved for routing and accessibility research (OpenStreetMap keeps history for streets;
+  timetables usually disappear once replaced).</p>
+  <h3>Getting data</h3>
+  <p>Use <code>transitous_archive.py</code> (Python 3.8+, no extra packages) to pick the
+  snapshot for a date and download only the feeds you need, for example
+  <code>python3 transitous_archive.py get --date 2026-03-15 --country DE</code>. It reads
+  <code>catalog.csv</code>, fetches each feed's bytes from its shard with HTTP range requests
+  and verifies its SHA-256. <code>download_all.sh</code> / <code>download_all.ps1</code>
+  download and verify a whole version. 00_README.md explains everything else.</p>
+  <h3>Files</h3>
+  <p>Feeds are stored unchanged in uncompressed shard ZIPs (<code>feeds_*.zip</code>, grouped
+  by the first letter of the region code) because a Zenodo record holds at most 100 files.
+  <code>catalog.csv</code> has one row per feed: shard, byte range, SHA-256, licence, source,
+  service period, counts of agencies, routes, trips and stops, and the stop bounding box.
+  <code>datapackage.json</code> (Frictionless Data Package v2) and <code>croissant.json</code>
+  (Croissant 1.1) describe the catalog machine-readably; <code>license.json</code> is the
+  Transitous licence list of the snapshot; <code>sha256sums.txt</code> covers every file.</p>
+  <h3>Licences</h3>
+  <p>Feeds keep their publishers' licences (per feed in <code>catalog.csv</code>,
+  <code>license.json</code> and <code>01_LICENSE.md</code>); some state none, so check the
+  publisher's terms. Catalog and documentation: CC0 1.0. Scripts: MIT.</p>
+  <p>The feeds were collected by the Transitous project; Egor Kotov archived and curated them.
+  Neither Transitous nor the feed publishers have reviewed this archive.</p>
 
-  <h3>Contents</h3>
-  <ul>
-      <li><code>00_README.md</code> - snapshot date, source, provenance and file overview</li>
-      <li><code>01_LICENSE.md</code> - human-readable licence and attribution per feed</li>
-      <li><code>license.json</code> - the Transitous licence list for this snapshot, unchanged</li>
-      <li><code>catalog.csv</code> - one row per feed: shard, SHA-256, licence, source URL</li>
-      <li><code>datapackage.json</code> - Frictionless Data Package descriptor with provenance</li>
-      <li><code>sha256sums.txt</code> - checksums of all files in the record</li>
-      <li><code>config.yml</code>, <code>transitous_scripts.zip</code> - Transitous import configuration and Lua scripts at the time, where available</li>
-      <li><code>download_data.py</code> / <code>.sh</code> / <code>.ps1</code> / <code>.R</code> - helpers to download only selected countries</li>
-  </ul>
-
-  <h3>Usage</h3>
-  <p>Download <code>catalog.csv</code> and one of the <code>download_data</code> scripts to
-  fetch only the shards you need.</p>
-
-  <h3>Licensing and attribution</h3>
-  <p>This is a collection of feeds under their providers' own terms. Each feed keeps the
-  licence stated by its provider; see <code>license.json</code>, <code>catalog.csv</code>
-  and <code>01_LICENSE.md</code>. Some feeds state no licence in the Transitous list, and
-  some files in the Transitous folder are not in the list at all (marked
-  <code>in_license_list = false</code>); check the source's terms before reuse.</p>
-
-access_right: "open"
-license: "other-at"
-
-creators:
-  - name: "Transitous Project"
-    affiliation: "Transitous Project"
-
-contributors:
-  - name: "Kotov, Egor"
-    role: "DataCollector"
-    orcid: "0000-0001-6690-5345"
-  
-  - name: "Transitous Maintainers and Contributors"
-    role: "DataCurator"
-
-keywords:
-  - "public transport"
-  - "GTFS"
-  - "transit"
-  - "open data"
-  - "archive"
-  - "timetables"
-  - "transitous"
-  - "transportation"
-  - "transit data"
-  - "scheduling"
-
-related_identifiers:
-  - relation: "isDocumentedBy"
-    identifier: "https://transitous.org"
-    resource_type: "other"
-  - relation: "isDerivedFrom"
-    identifier: "https://github.com/public-transport/transitous"
-    resource_type: "software"
-  - relation: "isCompiledBy"
-    identifier: "https://github.com/e-kotov/transitous-gtfs-archive"
-    resource_type: "software"
+method: >-
+  <p>For each version, the archiver lists the Transitous feed folder (or a dated weekly mirror
+  of it), downloads every feed file once, records its SHA-256 and summary statistics read from
+  the GTFS tables, and stores the files unchanged in uncompressed ZIP shards. It then checks
+  that each feed's byte range in its shard hashes to the recorded SHA-256, and writes the
+  catalog and metadata. Code: https://github.com/e-kotov/transitous-gtfs-archive.</p>

@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# Download tests use a published sandbox record (sandbox records can be wiped;
+# rerun tests/sandbox_e2e.sh and update these IDs if they disappear).
+env:
+  SANDBOX_CONCEPT: "652269"
+  SANDBOX_RECORD: "652271"   # snapshot 2026-11-30 (raw, Moldova slice)
+
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --all-extras --dev
+      - run: uv run pytest tests -q
+      - run: sh -n src/download_all.sh
+
+  download-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Python client (range downloads, date selection)
+        run: |
+          python3 src/transitous_archive.py versions --sandbox --concept "$SANDBOX_CONCEPT"
+          python3 src/transitous_archive.py get --sandbox --concept "$SANDBOX_CONCEPT" --date 2026-11-30 --country MD --out got | tee get.log
+          grep -q "^Snapshot 2026-11-30 " get.log
+          test "$(find got/2026-11-30 -name "*.zip" | wc -l)" -eq 3
+      - name: download_all.sh from the record itself
+        run: |
+          curl -fsSL -o download_all.sh "https://sandbox.zenodo.org/api/records/$SANDBOX_RECORD/files/download_all.sh/content"
+          sh download_all.sh "" all
+
+  download-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Python client
+        shell: pwsh
+        run: |
+          python src/transitous_archive.py get --sandbox --concept $env:SANDBOX_CONCEPT --date 2026-11-30 --country MD --out got
+          if ((Get-ChildItem got/2026-11-30/*.zip).Count -ne 3) { exit 1 }
+      - name: download_all.ps1 in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          Invoke-WebRequest -UseBasicParsing -OutFile download_all.ps1 "https://sandbox.zenodo.org/api/records/$env:SANDBOX_RECORD/files/download_all.ps1/content"
+          powershell -ExecutionPolicy Bypass -File download_all.ps1 -Target all51
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: download_all.ps1 in PowerShell 7
+        shell: pwsh
+        run: |
+          pwsh -File download_all.ps1 -Target all7
+          if ($LASTEXITCODE -ne 0) { exit 1 }

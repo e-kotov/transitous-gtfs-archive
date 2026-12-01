@@ -1,391 +1,206 @@
 #!/usr/bin/env python3
 """
-Zenodo upload module for Transitous GTFS archive.
+Upload one archive version to Zenodo through the InvenioRDM REST API.
 
-Uploads individual GTFS feed files to Zenodo with versioning support.
-Uses the same concept DOI for all uploads, creating new versions.
+Order of operations, so that every file names its own DOI:
+1. create a draft (a new version of the variant's record, or a new record);
+2. reserve the DOI;
+3. stamp README, CITATION.cff, datapackage.json, croissant.json and the
+   download scripts with the DOI and record IDs, regenerate sha256sums.txt;
+4. upload all files and check Zenodo's MD5 for each;
+5. set the metadata (zenodo_metadata.yaml + this version's provenance);
+6. publish only with --publish.
+
+API: https://inveniordm.docs.cern.ch/reference/rest_api_drafts_records/
 """
 
 import argparse
+import copy
+import hashlib
 import html
-import json
 import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Dict, Optional
 
+import requests
 import yaml
 
-# Import zen package for Zenodo API interaction
-from zen import Zenodo
+from . import metadata
+
+PRODUCTION = "https://zenodo.org"
+SANDBOX = "https://sandbox.zenodo.org"
+METADATA_FILE = Path(__file__).parent.parent / "zenodo_metadata.yaml"
 
 
-def load_metadata(metadata_file: Optional[Path] = None) -> dict:
-    """
-    Load metadata configuration from YAML file.
-    
-    Args:
-        metadata_file: Path to metadata YAML file. If None, uses metadata.yaml in repo root.
-        
-    Returns:
-        Dictionary with metadata configuration
-    """
-    if metadata_file is None:
-        # Default to zenodo_metadata.yaml in repository root
-        repo_root = Path(__file__).parent.parent
-        metadata_file = repo_root / "zenodo_metadata.yaml"
-    
-    if not metadata_file.exists():
-        raise FileNotFoundError(
-            f"Metadata file not found: {metadata_file}\n"
-            f"Please create zenodo_metadata.yaml with Zenodo metadata configuration."
-        )
-    
-    with open(metadata_file, 'r') as f:
-        metadata = yaml.safe_load(f)
-    
-    return metadata
+class Zenodo:
+    def __init__(self, base: str, token: str):
+        self.base = base
+        self.s = requests.Session()
+        self.s.headers.update({"Authorization": f"Bearer {token}",
+                               "Accept": "application/vnd.inveniordm.v1+json"})
+
+    def _call(self, method: str, path: str, **kw) -> Dict:
+        r = self.s.request(method, f"{self.base}/api{path}", timeout=kw.pop("timeout", 120), **kw)
+        if r.status_code >= 400:
+            raise RuntimeError(f"{method} {path}: HTTP {r.status_code}: {r.text[:500]}")
+        return r.json() if r.content else {}
+
+    def new_record(self) -> Dict:
+        return self._call("POST", "/records", json={
+            "metadata": {"title": "draft", "resource_type": {"id": "dataset"},
+                         "publication_date": today(), "creators": [{"person_or_org": {
+                             "type": "organizational", "name": "Transitous contributors"}}]},
+            "files": {"enabled": True}, "access": {"record": "public", "files": "public"},
+        })
+
+    def new_version(self, concept_id: str) -> Dict:
+        latest = self._call("GET", f"/records/{concept_id}/versions/latest")
+        try:
+            return self._call("POST", f"/records/{latest['id']}/versions")
+        except RuntimeError as e:
+            raise RuntimeError(f"{e}\nIs a previous version still an unpublished draft? Publish or "
+                               "discard it on Zenodo first; versions must be created one at a time.")
+
+    def reserve_doi(self, rid: str) -> Dict:
+        return self._call("POST", f"/records/{rid}/draft/pids/doi")
+
+    def upload(self, rid: str, path: Path) -> None:
+        key = path.name
+        self._call("POST", f"/records/{rid}/draft/files", json=[{"key": key}])
+        with open(path, "rb") as f:
+            self._call("PUT", f"/records/{rid}/draft/files/{key}/content", data=f,
+                       headers={"Content-Type": "application/octet-stream"}, timeout=6 * 3600)
+        done = self._call("POST", f"/records/{rid}/draft/files/{key}/commit")
+        local = "md5:" + md5_file(path)
+        if done.get("checksum") != local:
+            raise RuntimeError(f"{key}: Zenodo checksum {done.get('checksum')} != local {local}")
+
+    def set_metadata(self, rid: str, draft: Dict, meta: Dict) -> Dict:
+        body = {"metadata": meta, "files": {"enabled": True},
+                "access": {"record": "public", "files": "public"}, "pids": draft.get("pids", {})}
+        return self._call("PUT", f"/records/{rid}/draft", json=body)
+
+    def publish(self, rid: str) -> Dict:
+        return self._call("POST", f"/records/{rid}/draft/actions/publish", timeout=600)
 
 
-def read_snapshot_provenance(directory_path: Path) -> dict:
-    """Return the `transitous_snapshot` block archive.py wrote to datapackage.json."""
-    dp = Path(directory_path) / "datapackage.json"
-    if not dp.exists():
-        return {}
-    return json.loads(dp.read_text()).get("transitous_snapshot", {})
+def today() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
-def get_zenodo_client(sandbox: bool = False, token: Optional[str] = None) -> Zenodo:
-    """
-    Create a Zenodo API client.
-    
-    Args:
-        sandbox: If True, use sandbox.zenodo.org for testing
-        token: API token (or reads from ZENODO_TOKEN env var)
-        
-    Returns:
-        Configured Zenodo client
-    """
-    if token is None:
-        token = os.environ.get("ZENODO_TOKEN")
-    
-    if not token:
-        raise ValueError(
-            "Zenodo API token required. Set ZENODO_TOKEN environment variable "
-            "or pass --token argument."
-        )
-    
-    url = Zenodo.sandbox_url if sandbox else Zenodo.url
-    return Zenodo(url=url, token=token)
+def md5_file(path: Path) -> str:
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
 
 
-def get_or_create_deposition(
-    zen: Zenodo,
-    concept_id: Optional[int] = None,
-    verbose: bool = True
-):
-    """
-    Get an existing deposition for a new version, or create a new one.
-    
-    Args:
-        zen: Zenodo client
-        concept_id: Existing concept DOI ID for versioning (or None for new)
-        verbose: Print status messages
-        
-    Returns:
-        Deposition object ready for upload
-    """
-    if concept_id:
-        if verbose:
-            print(f"Creating new version of existing deposition (concept: {concept_id})...")
-        
-        # Find the latest published version
-        depositions = zen.depositions.list()
-        existing_dep = None
-        
-        for dep in depositions:
-            # dep.concept_id might be string or int, ensure safe comparison
-            current_concept_id = str(dep.concept_id)
-            target_concept_id = str(concept_id)
-            
-            if verbose:
-                print(f"  Checking dep {dep.id} (concept: {current_concept_id})")
-            
-            if current_concept_id == target_concept_id:
-                existing_dep = dep
-                break
-        
-        if existing_dep is None:
-            raise ValueError(f"No deposition found with concept ID: {concept_id}")
-        
-        # Create new version
-        new_dep = existing_dep.new_version()
-        
-        # Clear existing files from the new version draft
-        # Zenodo copies files from previous version by default
-        if new_dep.files:
-            if verbose:
-                print("Clearing files from previous version...")
-            for f in list(new_dep.files):
-                f.delete()
-        
-        if verbose:
-            print(f"Created new version draft: {new_dep.id}")
-        
-        return new_dep
-    else:
-        if verbose:
-            print("Creating new deposition...")
-        
-        dep = zen.depositions.create()
-        
-        if verbose:
-            print(f"Created deposition: {dep.id}")
-        
-        return dep
+def build_metadata(prov: Dict, summary: Dict, companion_doi: Optional[str] = None) -> Dict:
+    """Record metadata from zenodo_metadata.yaml plus this version's provenance."""
+    cfg = yaml.safe_load(METADATA_FILE.read_text(encoding="utf-8"))
+    variant = cfg["variants"][prov["variant"]]
+    version = prov["snapshot_date"]
+    this_version = (
+        f"<h3>This version</h3><p>{summary['feeds']} feeds ({summary['gtfs']} GTFS, {summary['netex']} NeTEx) "
+        f"from {summary['countries']} countries, captured on {html.escape(version)} from "
+        f"<code>{html.escape(prov['source_url'])}</code>. Licence list: "
+        f"<code>{html.escape(prov['license_source'])}</code>, included unchanged as <code>license.json</code>. "
+        f"{summary['unlisted']} files are not in that list and {summary['no_license']} feeds state no licence; "
+        f"see 00_README.md.</p>"
+    )
+    meta = {k: copy.deepcopy(cfg[k]) for k in
+            ("resource_type", "publisher", "languages", "creators", "contributors", "rights", "subjects")}
+    meta.update({
+        "title": cfg["title"].format(variant_title=variant["title"], version=version),
+        "publication_date": today(),
+        "version": version,
+        "description": variant["intro"] + cfg["description"] + this_version,
+        "additional_descriptions": [{"description": cfg["method"], "type": {"id": "methods"}}],
+        "dates": [{"date": version, "type": {"id": "collected"},
+                   "description": "Date the feeds were captured from Transitous"}],
+        "locations": {"features": [{
+            "place": "Worldwide",
+            "description": (f"Feeds from {summary['countries']} countries ({summary['regions']} Transitous regions)"
+                            + (". Stop bounding boxes span longitude {:.2f} to {:.2f} and latitude {:.2f} to {:.2f}"
+                               " (WGS 84)".format(summary['bbox'][0], summary['bbox'][2], summary['bbox'][1],
+                                                  summary['bbox'][3]) if summary["bbox"] else "") + "."),
+        }]},
+    })
+    related = copy.deepcopy(cfg["related_identifiers"])
+    related.insert(0, {"identifier": prov["source_url"], "scheme": "url",
+                       "relation_type": {"id": "isderivedfrom"}, "resource_type": {"id": "dataset"}})
+    if companion_doi:
+        related.append({"identifier": companion_doi, "scheme": "doi",
+                        "relation_type": {"id": "isvariantformof"}, "resource_type": {"id": "dataset"}})
+    meta["related_identifiers"] = related
+    return meta
 
 
-def upload_directory(
-    directory_path: Path,
-    concept_id: Optional[int] = None,
-    sandbox: bool = False,
-    token: Optional[str] = None,
-    publish: bool = False,
-    verbose: bool = True
-) -> dict:
-    """
-    Upload all files in a directory to Zenodo.
-    
-    Args:
-        directory_path: Directory containing files to upload
-        concept_id: Existing concept DOI ID for versioning
-        sandbox: Use sandbox.zenodo.org for testing
-        token: Zenodo API token
-        publish: If True, publish the deposition immediately
-        verbose: Print status messages
-        
-    Returns:
-        Dictionary with upload results (id, doi, concept_id, etc.)
-    """
-    directory_path = Path(directory_path)
-    if not directory_path.is_dir():
-        raise NotADirectoryError(f"Directory not found: {directory_path}")
-    
-    # Create Zenodo client
-    zen = get_zenodo_client(sandbox=sandbox, token=token)
-    
-    # Get or create deposition
-    dep = get_or_create_deposition(zen, concept_id=concept_id, verbose=verbose)
-    
-    # Get all files to verify we have something to upload
-    files_to_upload = [f for f in directory_path.iterdir() if f.is_file() and not f.name.startswith('.')]
-    
-    if not files_to_upload:
-        print("⚠ No files found to upload in directory")
-    else:
-        # Upload each file
-        if verbose:
-            print(f"Found {len(files_to_upload)} files to upload")
-            
-        for file_path in files_to_upload:
-            if verbose:
-                print(f"Uploading: {file_path.name}")
-            try:
-                dep.files.create(str(file_path))
-            except Exception as e:
-                print(f"❌ Failed to upload {file_path.name}: {e}")
-                # We might want to abort or continue depending on strictness
-                # For now, let's propagate error to ensure we don't publish partial datasets
-                raise
-    
-    # Load metadata configuration
-    metadata = load_metadata()
-    
-    # Version = snapshot capture date (YYYY-MM-DD) recorded by archive.py in
-    # datapackage.json; this differs from the upload date for mirror backfills.
-    snapshot = read_snapshot_provenance(directory_path)
-    version = snapshot.get("snapshot_date") or datetime.now().strftime("%Y-%m-%d")
+def upload_directory(directory: Path, base: str, token: str, concept_id: Optional[str],
+                     publish: bool = False, companion_doi: Optional[str] = None) -> Dict:
+    directory = Path(directory)
+    prov = metadata.read_provenance(directory)
+    zen = Zenodo(base, token)
 
-    # Set metadata
-    if verbose:
-        print("Setting metadata...")
-    
-    # Title with version substitution
-    variant = snapshot.get("variant", "processed")
-    variant_meta = metadata.get("variants", {}).get(variant, {})
-    title = metadata["title"].format(version=version, variant_title=variant_meta.get("title", variant))
-    dep.metadata.title = title
-    description = variant_meta.get("intro", "") + metadata["description"]
-    if snapshot:
-        description += (
-            f"<h3>This version</h3><p>Feeds captured on {html.escape(version)} from "
-            f"<code>{html.escape(snapshot.get('source_url', ''))}</code>. "
-            f"{html.escape(snapshot.get('variant_description', ''))} "
-            f"Licence list: <code>{html.escape(snapshot.get('license_source', ''))}</code>, "
-            f"included unchanged as <code>license.json</code>.</p>"
-        )
-    dep.metadata.description = description
-    dep.metadata.upload_type = metadata["upload_type"]
-    dep.metadata.access_right.set_open(metadata["license"])
-    dep.metadata.version = version  # Set version field for Zenodo
-    # Publication date is the upload date, not the capture date
-    # (UTC date, so a run just after local midnight is not ahead of Zenodo)
-    dep.metadata.publication_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    
-    # Set creators
-    dep.metadata.creators.clear()
-    for creator in metadata.get("creators", []):
-        dep.metadata.creators.add(
-            name=creator["name"],
-            affiliation=creator.get("affiliation"),
-            orcid=creator.get("orcid"),
-            gnd=creator.get("gnd")
-        )
-    
-    # Set contributors
-    if "contributors" in metadata:
-        dep.metadata.contributors.clear()
-        for contributor in metadata["contributors"]:
-            # Map YAML 'role' to Zenodo 'type'
-            # YAML 'type' (Person/Organization) is currently unused by Zenodo API v1
-            dep.metadata.contributors.add(
-                type=contributor["role"],
-                name=contributor["name"],
-                affiliation=contributor.get("affiliation"),
-                orcid=contributor.get("orcid"),
-                gnd=contributor.get("gnd")
-            )
+    draft = zen.new_version(concept_id) if concept_id else zen.new_record()
+    rid = str(draft["id"])
+    print(f"Draft {rid} ({'new version of ' + concept_id if concept_id else 'new record'})")
+    draft = zen.reserve_doi(rid)
+    doi = draft["pids"]["doi"]["identifier"]
+    ids = metadata.identifiers(base, rid, draft["parent"]["id"], doi)
+    print(f"Reserved DOI {doi}; concept {ids['concept_id']}")
 
-    # Set related identifiers
-    if "related_identifiers" in metadata:
-        dep.metadata.related_identifiers.clear()
-        for related in metadata["related_identifiers"]:
-            dep.metadata.related_identifiers.add(
-                identifier=related["identifier"],
-                relation=related["relation"],
-                resource_type=related["resource_type"]
-            )
+    metadata.stamp(directory, ids)
+    files = sorted(p for p in directory.iterdir() if p.is_file() and not p.name.startswith("."))
+    if len(files) > 100:
+        raise RuntimeError(f"{len(files)} files; Zenodo allows 100 per record")
+    for path in files:
+        print(f"Uploading {path.name} ({path.stat().st_size / 1e6:.1f} MB)")
+        zen.upload(rid, path)
 
-    # Set keywords
-    dep.metadata.keywords.clear()
-    for kw in metadata.get("keywords", []):
-        dep.metadata.keywords.add(kw)
-    
-    # Update the deposition with metadata
-    dep.update()
-    
-    if verbose:
-        print(f"✓ Metadata updated")
-    
-    result = {
-        "id": dep.id,
-        "concept_id": dep.concept_id,
-        "doi": dep.doi if dep.is_published else f"(draft) {dep.data.get('prereserve_doi', {}).get('doi', 'N/A')}",
-        "published": False,
-    }
-    
-    # Publish if requested
+    summary = metadata._summary(prov, metadata.read_catalog(directory / "catalog.csv"))
+    zen.set_metadata(rid, draft, build_metadata(prov, summary, companion_doi))
+    print("Metadata set")
+    result = {"record_id": rid, "concept_id": ids["concept_id"], "doi": doi, "published": False}
     if publish:
-        if verbose:
-            print("Publishing deposition...")
-        
-        dep.publish()
+        zen.publish(rid)
         result["published"] = True
-        result["doi"] = dep.doi
-        
-        if verbose:
-            print(f"✓ Published! DOI: {dep.doi}")
+        print(f"Published {base}/records/{rid}")
     else:
-        if verbose:
-            print(f"Deposition saved as draft (ID: {dep.id})")
-            print("Use --publish to publish, or visit Zenodo to review and publish.")
-    
+        print(f"Draft ready for review: {base}/uploads/{rid}")
     return result
 
 
 def main():
-    """CLI entry point."""
     from dotenv import load_dotenv
     load_dotenv()
-    
-    parser = argparse.ArgumentParser(
-        description="Upload GTFS files directory to Zenodo"
-    )
-    parser.add_argument(
-        "directory",
-        type=Path,
-        help="Directory containing files to upload"
-    )
-    parser.add_argument(
-        "--concept-id",
-        type=int,
-        default=None,
-        help="Existing concept DOI ID for versioning"
-    )
-    parser.add_argument(
-        "--sandbox",
-        action="store_true",
-        default=os.environ.get("ZENODO_SANDBOX", "").lower() == "true",
-        help="Use sandbox.zenodo.org for testing"
-    )
-    parser.add_argument(
-        "--token",
-        type=str,
-        default=None,
-        help="Zenodo API token (or set ZENODO_TOKEN env var)"
-    )
-    parser.add_argument(
-        "--publish",
-        action="store_true",
-        help="Publish the deposition immediately"
-    )
-    parser.add_argument(
-        "-q", "--quiet",
-        action="store_true",
-        help="Suppress progress output"
-    )
-    
-    args = parser.parse_args()
-    
-    # Read concept_id from environment if not provided
-    concept_id = args.concept_id
-    if concept_id is None:
-        # One record per feed variant, never shared: a missing variable starts
-        # a new record instead of mixing processed and raw versions
-        variant = read_snapshot_provenance(args.directory).get("variant", "processed")
-        env_concept_id = os.environ.get(f"ZENODO_CONCEPT_ID_{variant.upper()}")
-        if env_concept_id:
-            concept_id = int(env_concept_id)
-            
-    if not args.quiet:
-        pass
-    
+    ap = argparse.ArgumentParser(description="Upload one archive version to Zenodo")
+    ap.add_argument("directory", type=Path)
+    ap.add_argument("--concept-id", help="concept ID of the variant's record (default: ZENODO_CONCEPT_ID_<VARIANT>)")
+    ap.add_argument("--sandbox", action="store_true",
+                    default=os.environ.get("ZENODO_SANDBOX", "").lower() == "true")
+    ap.add_argument("--publish", action="store_true", help="publish (default: leave a draft)")
+    args = ap.parse_args()
+
+    token = os.environ.get("ZENODO_TOKEN")
+    if not token:
+        sys.exit("Set ZENODO_TOKEN.")
+    variant = metadata.read_provenance(args.directory)["variant"].upper()
+    # One record per feed variant, never shared: a missing variable starts a new record
+    concept = args.concept_id or os.environ.get(f"ZENODO_CONCEPT_ID_{variant}")
+    other = "RAW" if variant == "PROCESSED" else "PROCESSED"
+    companion = os.environ.get(f"ZENODO_CONCEPT_DOI_{other}")
     try:
-        result = upload_directory(
-            directory_path=args.directory,
-            concept_id=concept_id,
-            sandbox=args.sandbox,
-            token=args.token,
-            publish=args.publish,
-            verbose=not args.quiet
-        )
-        
-        print(f"\n{'=' * 40}")
-        print(f"Upload complete!")
-        print(f"Deposition ID: {result['id']}")
-        print(f"Concept ID: {result['concept_id']}")
-        print(f"DOI: {result['doi']}")
-        print(f"Published: {result['published']}")
-        
-        # Output concept_id for subsequent runs
-        if concept_id is None and result['concept_id']:
-            print(f"\nFor future versioned uploads, set:")
-            print(f"  export ZENODO_CONCEPT_ID_{read_snapshot_provenance(args.directory).get('variant', 'processed').upper()}={result['concept_id']}")
-        
+        result = upload_directory(args.directory, SANDBOX if args.sandbox else PRODUCTION, token,
+                                  concept, args.publish, companion)
     except Exception as e:
-        print(f"❌ Upload failed: {e}")
-        sys.exit(1)
+        sys.exit(f"Upload failed: {e}")
+    print(result)
+    if not concept:
+        print(f"New record: set ZENODO_CONCEPT_ID_{variant}={result['concept_id']} for later versions.")
 
 
 if __name__ == "__main__":

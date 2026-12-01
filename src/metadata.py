@@ -1,0 +1,523 @@
+#!/usr/bin/env python3
+"""
+Catalog and machine-readable metadata for one archive version.
+
+One table definition (CATALOG_FIELDS) drives catalog.csv, the Data Package
+table schema and the Croissant record set, so the three cannot drift apart.
+
+`write_all(directory, provenance, identifiers=None)` writes every metadata
+file. archive.py calls it without identifiers; zenodo_upload.py calls
+`stamp(directory, identifiers)` after Zenodo has reserved the DOI and before
+the files are uploaded, so README, CITATION.cff, datapackage.json,
+croissant.json and the download client carry the record's own DOI and ID.
+"""
+
+import csv
+import hashlib
+import json
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Dict, List, Optional
+
+REPO_URL = "https://github.com/e-kotov/transitous-gtfs-archive"
+CURATOR = {
+    "name": "Kotov, Egor",
+    "given": "Egor",
+    "family": "Kotov",
+    "orcid": "0000-0001-6690-5345",
+    "affiliation": "TU Dortmund University",
+    "ror": "01k97gp34",
+}
+CLIENT_FILE = "transitous_archive.py"
+METADATA_LICENSE = "CC0-1.0"   # catalog, README, metadata files (as Transitous' own metadata)
+SCRIPT_LICENSE = "MIT"         # download client and scripts
+
+# name, Data Package type, Croissant dataType, description, constraints
+CATALOG_FIELDS = [
+    ("archive_filename", "string", "sc:Text",
+     "Feed file name as served by Transitous: <region>_<source>.<format>.zip. "
+     "Stable across versions, so it identifies a feed over time.", {"required": True, "unique": True}),
+    ("shard_file", "string", "sc:Text", "Shard ZIP in this record that contains the feed.", {"required": True}),
+    ("offset", "integer", "sc:Integer",
+     "Byte offset of the feed's bytes inside shard_file. The feed is stored uncompressed, so "
+     "bytes offset to offset+length-1 of the shard are exactly the original feed file "
+     "(fetch with an HTTP Range request).", {"required": True, "minimum": 0}),
+    ("length", "integer", "sc:Integer", "Size of the feed file in bytes.", {"required": True, "minimum": 0}),
+    ("sha256", "string", "sc:Text", "SHA-256 of the feed file.",
+     {"required": True, "pattern": "^[0-9a-f]{64}$"}),
+    ("feed_format", "string", "sc:Text", "gtfs or netex.", {"required": True, "enum": ["gtfs", "netex"]}),
+    ("feed_name", "string", "sc:Text", "Human-readable feed name from the Transitous licence list.", {}),
+    ("region_code", "string", "sc:Text",
+     "Transitous region of the feed (file-name prefix; ISO 3166-1 alpha-2 country code, "
+     "optionally with an ISO 3166-2 subdivision, lower case).", {"required": True}),
+    ("country_code", "string", "sc:Text", "ISO 3166-1 alpha-2 country code (Transitous also uses EU and XK).", {}),
+    ("country_name", "string", "sc:Text", "Country name from the Transitous licence list.", {}),
+    ("license_spdx", "string", "sc:Text", "SPDX licence identifier stated for the feed, if any.", {}),
+    ("license_url", "string", "sc:URL", "Licence or terms URL stated for the feed, if any.", {}),
+    ("publisher_name", "string", "sc:Text", "Feed publisher named in the licence list or feed_info.txt.", {}),
+    ("source_url", "string", "sc:URL", "URL Transitous downloads the feed from.", {}),
+    ("source_last_modified", "datetime", "sc:DateTime",
+     "Last-Modified time of the file in the source directory listing (UTC, minute precision).", {}),
+    ("in_license_list", "boolean", "sc:Boolean",
+     "Whether the snapshot's license.json lists the file. Unlisted files carry no attribution "
+     "metadata; most belong to sources Transitous had disabled or removed.", {"required": True}),
+    ("parse_status", "string", "sc:Text",
+     "ok if the GTFS tables below could be read; otherwise the reason (e.g. not_parsed_netex, "
+     "bad_zip, missing_stops_txt), and the statistics are empty.", {"required": True}),
+    ("service_start", "date", "sc:Date",
+     "First service date: earliest calendar.txt start_date or added calendar_dates.txt date.", {}),
+    ("service_end", "date", "sc:Date",
+     "Last service date: latest calendar.txt end_date or added calendar_dates.txt date.", {}),
+    ("agency_count", "integer", "sc:Integer", "Rows in agency.txt.", {"minimum": 0}),
+    ("route_count", "integer", "sc:Integer", "Rows in routes.txt.", {"minimum": 0}),
+    ("trip_count", "integer", "sc:Integer", "Rows in trips.txt.", {"minimum": 0}),
+    ("stop_count", "integer", "sc:Integer", "Rows in stops.txt (all location types).", {"minimum": 0}),
+    ("min_lon", "number", "sc:Float",
+     "Bounding box of stop coordinates, WGS 84 degrees. For feeds with at least 1,000 located "
+     "stops the extreme 0.1% of longitudes and of latitudes at each end are ignored, so a few "
+     "misplaced stops do not inflate the box.", {"minimum": -180, "maximum": 180}),
+    ("min_lat", "number", "sc:Float", "See min_lon.", {"minimum": -90, "maximum": 90}),
+    ("max_lon", "number", "sc:Float", "See min_lon.", {"minimum": -180, "maximum": 180}),
+    ("max_lat", "number", "sc:Float", "See min_lon.", {"minimum": -90, "maximum": 90}),
+]
+CATALOG_COLUMNS = [f[0] for f in CATALOG_FIELDS]
+
+VARIANT_TITLES = {"processed": "processed feeds", "raw": "unprocessed source feeds"}
+
+FILE_DESCRIPTIONS = {
+    "00_README.md": "Start here: what the record contains, how to download one feed, provenance and caveats.",
+    "01_LICENSE.md": "Licence and attribution per feed, rendered from license.json.",
+    "catalog.csv": "One row per feed: shard, byte range, SHA-256, licence, source and service statistics.",
+    "license.json": "The Transitous licence and attribution list for this snapshot, unchanged (CC0-1.0, Transitous).",
+    "datapackage.json": "Frictionless Data Package v2 descriptor with the catalog table schema.",
+    "croissant.json": "Croissant 1.1 (schema.org JSON-LD) description of the record and catalog.",
+    "CITATION.cff": "How to cite this record.",
+    "sha256sums.txt": "SHA-256 of every other file in the record.",
+    "config.yml": "Transitous/MOTIS import configuration at the time of the snapshot.",
+    "transitous_scripts.zip": "Transitous Lua preprocessing scripts at the time of the snapshot.",
+    CLIENT_FILE: "Download client (Python 3.8+, standard library): pick a version by date, select feeds, fetch them by byte range and verify.",
+    "download_all.sh": "Download and verify every file of this version (macOS/Linux, curl).",
+    "download_all.ps1": "Download and verify every file of this version (Windows PowerShell).",
+}
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+# ---------------------------------------------------------------- catalog
+
+def iso_listing_time(value: Optional[str]) -> str:
+    """'30-Nov-2026 14:59' (nginx autoindex, UTC) -> '2026-11-30T14:59:00Z'."""
+    if not value:
+        return ""
+    try:
+        return datetime.strptime(value, "%d-%b-%Y %H:%M").strftime("%Y-%m-%dT%H:%M:00Z")
+    except ValueError:
+        return ""
+
+
+def catalog_row(feed: Dict) -> Dict[str, str]:
+    """Map archive.py feed metadata to catalog columns (all strings)."""
+    publisher = feed.get("publisher") or {}
+    filename = feed.get("archive_filename", "")
+    row = {
+        "archive_filename": filename,
+        "shard_file": feed.get("shard_file", ""),
+        "offset": feed.get("offset", ""),
+        "length": feed.get("length", ""),
+        "sha256": feed.get("checksum", ""),
+        "feed_format": feed.get("feed_format") or ("netex" if filename.endswith(".netex.zip") else "gtfs"),
+        "feed_name": feed.get("human_name") or "",
+        "region_code": filename.split("_", 1)[0].lower() if "_" in filename else "",
+        "country_code": (feed.get("country_code") or "").upper() if feed.get("in_license_list") else "",
+        "country_name": feed.get("country_name", "") if feed.get("in_license_list") else "",
+        "license_spdx": feed.get("spdx_license_identifier", "") or "",
+        "license_url": feed.get("license_url", "") or "",
+        "publisher_name": publisher.get("name", "") if isinstance(publisher, dict) else "",
+        "source_url": (feed.get("source", "") or "") if feed.get("in_license_list") else "",
+        "source_last_modified": iso_listing_time(feed.get("source_last_modified")),
+        "in_license_list": "true" if feed.get("in_license_list") else "false",
+    }
+    for key in ("parse_status", "service_start", "service_end", "agency_count", "route_count",
+                "trip_count", "stop_count", "min_lon", "min_lat", "max_lon", "max_lat"):
+        value = feed.get(key)
+        row[key] = "" if value is None else str(value)
+    return {k: str(v) for k, v in row.items()}
+
+
+def write_catalog(path: Path, feeds: List[Dict]) -> None:
+    rows = sorted((catalog_row(f) for f in feeds if f.get("checksum")), key=lambda r: r["archive_filename"])
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=CATALOG_COLUMNS, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def read_catalog(path: Path) -> List[Dict[str, str]]:
+    with open(path, newline="", encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
+# ---------------------------------------------------------------- helpers
+
+def _ids(identifiers: Optional[Dict]) -> Dict:
+    return identifiers or {}
+
+
+def _file_url(ids: Dict, name: str) -> str:
+    """Absolute Zenodo URL once the record ID is known, else the relative name."""
+    if ids.get("record_url"):
+        return f"{ids['record_url']}/files/{name}?download=1"
+    return name
+
+
+def _summary(prov: Dict, rows: List[Dict[str, str]]) -> Dict:
+    ok = [r for r in rows if r["parse_status"] == "ok" and r["min_lon"]]
+    starts = sorted(r["service_start"] for r in rows if r["service_start"])
+    ends = sorted(r["service_end"] for r in rows if r["service_end"])
+    lic = sum(1 for r in rows if r["license_spdx"] or r["license_url"])
+    return {
+        "feeds": len(rows),
+        "gtfs": sum(1 for r in rows if r["feed_format"] == "gtfs"),
+        "netex": sum(1 for r in rows if r["feed_format"] == "netex"),
+        "parsed": sum(1 for r in rows if r["parse_status"] == "ok"),
+        "regions": len({r["region_code"] for r in rows}),
+        "countries": len({r["region_code"].split("-")[0] for r in rows}),
+        "unlisted": sum(1 for r in rows if r["in_license_list"] == "false"),
+        "no_license": len(rows) - lic,
+        "bytes": sum(int(r["length"] or 0) for r in rows),
+        "service_start_min": starts[0] if starts else None,
+        "service_end_max": ends[-1] if ends else None,
+        "bbox": (min(float(r["min_lon"]) for r in ok), min(float(r["min_lat"]) for r in ok),
+                 max(float(r["max_lon"]) for r in ok), max(float(r["max_lat"]) for r in ok)) if ok else None,
+    }
+
+
+def _files(directory: Path) -> List[str]:
+    return sorted(p.name for p in directory.iterdir() if p.is_file() and not p.name.startswith("."))
+
+
+def _title(prov: Dict) -> str:
+    return f"Transitous GTFS Archive: {VARIANT_TITLES[prov['variant']]} ({prov['snapshot_date']})"
+
+
+# ---------------------------------------------------------------- Data Package
+
+def write_datapackage(directory: Path, prov: Dict, ids: Optional[Dict] = None) -> None:
+    ids = _ids(ids)
+    rows = read_catalog(directory / "catalog.csv")
+    fields = []
+    for name, dp_type, _, description, constraints in CATALOG_FIELDS:
+        field = {"name": name, "type": dp_type, "description": description}
+        if dp_type == "datetime":
+            field["format"] = "%Y-%m-%dT%H:%M:%SZ"
+        if constraints:
+            field["constraints"] = dict(constraints)
+        fields.append(field)
+    shards = sorted({r["shard_file"] for r in rows})
+    resources = [{
+        "name": "catalog",
+        "path": "catalog.csv",
+        "type": "table",
+        "format": "csv",
+        "mediatype": "text/csv",
+        "encoding": "utf-8",
+        "title": "Feed catalog",
+        "description": FILE_DESCRIPTIONS["catalog.csv"],
+        "hash": "sha256:" + sha256_file(directory / "catalog.csv"),
+        "bytes": (directory / "catalog.csv").stat().st_size,
+        "schema": {"fields": fields, "primaryKey": ["archive_filename"],
+                   "missingValues": [""]},
+    }]
+    for shard in shards:
+        resources.append({
+            "name": shard[:-4].replace("_", "-"),
+            "path": shard,
+            "format": "zip",
+            "mediatype": "application/zip",
+            "description": "Uncompressed ZIP of the original feed files listed in catalog.csv with this shard_file.",
+            "hash": "sha256:" + sha256_file(directory / shard),
+            "bytes": (directory / shard).stat().st_size,
+        })
+    for extra, mediatype in (("license.json", "application/json"), ("config.yml", "application/yaml"),
+                             ("transitous_scripts.zip", "application/zip")):
+        if (directory / extra).exists():
+            resources.append({
+                "name": extra.replace(".", "-").replace("_", "-"),
+                "path": extra,
+                "mediatype": mediatype,
+                "description": FILE_DESCRIPTIONS[extra],
+                "hash": "sha256:" + sha256_file(directory / extra),
+                "bytes": (directory / extra).stat().st_size,
+            })
+    variant = prov["variant"]
+    sources = [{"title": f"Transitous {VARIANT_TITLES[variant]}", "path": prov["source_url"]}]
+    if prov.get("license_source"):
+        sources.append({"title": "Transitous licence list", "path": prov["license_source"]})
+    contributors = [
+        {"title": "Transitous contributors", "path": "https://transitous.org", "roles": ["creator"]},
+        {"title": "Egor Kotov", "path": f"https://orcid.org/{CURATOR['orcid']}",
+         "organization": CURATOR["affiliation"], "roles": ["curator", "contact"]},
+    ]
+    dp = {
+        "$schema": "https://datapackage.org/profiles/2.0/datapackage.json",
+        "name": f"transitous-gtfs-archive-{variant}",
+        "title": _title(prov),
+        "description": (f"Snapshot of the Transitous {VARIANT_TITLES[variant]} captured on "
+                        f"{prov['snapshot_date']}. {prov['variant_description']} Each feed is stored "
+                        "unchanged inside an uncompressed shard ZIP; catalog.csv gives its byte range "
+                        "and SHA-256."),
+        "version": prov["snapshot_date"],
+        "created": prov["archived_at"],
+        "homepage": ids.get("record_url") or REPO_URL,
+        "keywords": ["public transport", "GTFS", "NeTEx", "timetables", "transit", "Transitous", "archive"],
+        "contributors": contributors,
+        "sources": sources,
+        "licenses": [
+            {"name": "various", "title": "Feeds: licence stated by each provider (catalog.csv, license.json)",
+             "path": "01_LICENSE.md"},
+            {"name": METADATA_LICENSE, "path": "https://creativecommons.org/publicdomain/zero/1.0/",
+             "title": "Catalog, documentation and metadata files"},
+            {"name": SCRIPT_LICENSE, "path": "https://opensource.org/licenses/MIT", "title": "Download scripts"},
+        ],
+        "transitous_snapshot": prov,
+        "resources": resources,
+    }
+    if ids.get("doi"):
+        dp["id"] = f"https://doi.org/{ids['doi']}"
+    (directory / "datapackage.json").write_text(json.dumps(dp, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+# ---------------------------------------------------------------- Croissant
+
+def write_croissant(directory: Path, prov: Dict, ids: Optional[Dict] = None) -> None:
+    ids = _ids(ids)
+    rows = read_catalog(directory / "catalog.csv")
+    s = _summary(prov, rows)
+    context = {
+        "@language": "en", "@vocab": "https://schema.org/", "sc": "https://schema.org/",
+        "cr": "http://mlcommons.org/croissant/", "rai": "http://mlcommons.org/croissant/RAI/",
+        "dct": "http://purl.org/dc/terms/", "citeAs": "cr:citeAs", "column": "cr:column",
+        "conformsTo": "dct:conformsTo", "data": {"@id": "cr:data", "@type": "@json"},
+        "dataType": {"@id": "cr:dataType", "@type": "@vocab"},
+        "examples": {"@id": "cr:examples", "@type": "@json"}, "extract": "cr:extract", "field": "cr:field",
+        "fileProperty": "cr:fileProperty", "fileObject": "cr:fileObject", "fileSet": "cr:fileSet",
+        "format": "cr:format", "includes": "cr:includes", "isLiveDataset": "cr:isLiveDataset",
+        "jsonPath": "cr:jsonPath", "key": "cr:key", "md5": "cr:md5", "parentField": "cr:parentField",
+        "path": "cr:path", "recordSet": "cr:recordSet", "references": "cr:references", "regex": "cr:regex",
+        "repeated": "cr:repeated", "replace": "cr:replace", "samplingRate": "cr:samplingRate",
+        "separator": "cr:separator", "source": "cr:source", "subField": "cr:subField",
+        "transform": "cr:transform", "equivalentProperty": "cr:equivalentProperty",
+    }
+    distribution = [{
+        "@type": "cr:FileObject", "@id": "catalog.csv", "name": "catalog.csv",
+        "description": FILE_DESCRIPTIONS["catalog.csv"],
+        "contentUrl": _file_url(ids, "catalog.csv"), "encodingFormat": "text/csv",
+        "contentSize": f"{(directory / 'catalog.csv').stat().st_size} B",
+        "sha256": sha256_file(directory / "catalog.csv"),
+    }]
+    for shard in sorted({r["shard_file"] for r in rows}):
+        distribution.append({
+            "@type": "cr:FileObject", "@id": shard, "name": shard,
+            "description": "Uncompressed ZIP of original feed files; see catalog.csv for byte ranges.",
+            "contentUrl": _file_url(ids, shard), "encodingFormat": "application/zip",
+            "contentSize": f"{(directory / shard).stat().st_size} B", "sha256": sha256_file(directory / shard),
+        })
+    distribution.append({
+        "@type": "cr:FileSet", "@id": "feeds", "name": "feeds",
+        "description": "The original GTFS and NeTEx feed files inside the shards.",
+        "containedIn": [{"@id": sh} for sh in sorted({r["shard_file"] for r in rows})],
+        "encodingFormat": "application/zip", "includes": "*.zip",
+    })
+    fields = []
+    for name, _, cr_type, description, _ in CATALOG_FIELDS:
+        fields.append({
+            "@type": "cr:Field", "@id": f"catalog/{name}", "name": name, "description": description,
+            "dataType": cr_type,
+            # Only catalog.csv is referenced, so loading the record set never downloads a shard
+            "source": {"fileObject": {"@id": "catalog.csv"}, "extract": {"column": name}},
+        })
+    cite = _citation_text(prov, ids)
+    doc = {
+        "@context": context,
+        "@type": "sc:Dataset",
+        "conformsTo": "http://mlcommons.org/croissant/1.1",
+        "name": f"transitous-gtfs-archive-{prov['variant']}-{prov['snapshot_date']}",
+        "alternateName": _title(prov),
+        "description": (f"{s['feeds']} public transport timetable feeds ({s['gtfs']} GTFS, {s['netex']} NeTEx) "
+                        f"from {s['countries']} countries as served by Transitous on {prov['snapshot_date']}. "
+                        f"{prov['variant_description']}"),
+        "url": ids.get("record_url") or REPO_URL,
+        # Croissant expects MAJOR.MINOR.PATCH; the snapshot date written as such
+        # (2026-03-02 -> 2026.3.2). The Zenodo version is the ISO date itself.
+        "version": ".".join(str(int(x)) for x in prov["snapshot_date"].split("-")),
+        "datePublished": ids.get("publication_date") or prov["archived_at"][:10],
+        "temporalCoverage": prov["snapshot_date"],
+        "license": [
+            "https://creativecommons.org/publicdomain/zero/1.0/",
+            "https://opensource.org/licenses/MIT",
+        ],
+        "conditionsOfAccess": "Feeds keep the licence stated by each provider; see catalog.csv and license.json.",
+        "inLanguage": "en",
+        "keywords": ["public transport", "GTFS", "NeTEx", "timetables", "transit", "Transitous", "archive"],
+        "creator": {"@type": "sc:Organization", "name": "Transitous contributors", "url": "https://transitous.org"},
+        "contributor": {"@type": "sc:Person", "name": "Egor Kotov", "givenName": "Egor", "familyName": "Kotov",
+                        "@id": f"https://orcid.org/{CURATOR['orcid']}",
+                        "affiliation": {"@type": "sc:Organization", "name": CURATOR["affiliation"],
+                                        "@id": f"https://ror.org/{CURATOR['ror']}"}},
+        "publisher": {"@type": "sc:Organization", "name": "Zenodo", "url": "https://zenodo.org"},
+        "isBasedOn": [prov["source_url"], "https://transitous.org"],
+        "citeAs": cite,
+        "distribution": distribution,
+        "recordSet": [{
+            "@type": "cr:RecordSet", "@id": "catalog", "name": "catalog",
+            "description": "One record per feed file in this version.",
+            "key": {"@id": "catalog/archive_filename"},
+            "field": fields,
+        }],
+    }
+    if s["bbox"]:
+        w, so, e, n = s["bbox"]
+        doc["spatialCoverage"] = {"@type": "sc:Place", "name": "Worldwide (feeds of the Transitous project)",
+                                  "geo": {"@type": "sc:GeoShape", "box": f"{so} {w} {n} {e}"}}
+    if ids.get("doi"):
+        doc["@id"] = f"https://doi.org/{ids['doi']}"
+        doc["identifier"] = f"https://doi.org/{ids['doi']}"
+        doc["sameAs"] = ids["record_url"]
+    (directory / "croissant.json").write_text(json.dumps(doc, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+# ---------------------------------------------------------------- citation
+
+def _citation_text(prov: Dict, ids: Dict) -> str:
+    doi = f" https://doi.org/{ids['doi']}" if ids.get("doi") else ""
+    return (f"Transitous contributors ({prov['snapshot_date'][:4]}). {_title(prov)} "
+            f"[Data set, version {prov['snapshot_date']}; curated by Egor Kotov]. Zenodo.{doi}")
+
+
+def write_citation(directory: Path, prov: Dict, ids: Optional[Dict] = None) -> None:
+    ids = _ids(ids)
+    s = _summary(prov, read_catalog(directory / "catalog.csv"))
+    lines = [
+        "cff-version: 1.2.0",
+        "message: >-",
+        "  Please cite this record (and, where you use individual feeds, credit their publishers as",
+        "  listed in 01_LICENSE.md). The feeds were collected by the Transitous project; Egor Kotov",
+        "  archived and curated them. Neither Transitous nor the publishers have reviewed this archive.",
+        "type: dataset",
+        f'title: "{_title(prov)}"',
+        "authors:",
+        '  - name: "Transitous contributors"',
+        '    website: "https://transitous.org"',
+        "contact:",
+        f'  - family-names: "{CURATOR["family"]}"',
+        f'    given-names: "{CURATOR["given"]}"',
+        f'    orcid: "https://orcid.org/{CURATOR["orcid"]}"',
+        f'    affiliation: "{CURATOR["affiliation"]}"',
+        f'version: "{prov["snapshot_date"]}"',
+        f'license: "{METADATA_LICENSE}"',
+        "abstract: >-",
+        f"  {s['feeds']} public transport timetable feeds ({s['gtfs']} GTFS, {s['netex']} NeTEx) from",
+        f"  {s['countries']} countries as served by Transitous on {prov['snapshot_date']}"
+        f" ({VARIANT_TITLES[prov['variant']]}). Feeds are stored unchanged; catalog.csv gives",
+        "  each feed's byte range, checksum, licence and service period. Feeds keep their providers'",
+        "  licences; catalog and documentation CC0-1.0; scripts MIT.",
+        "keywords:",
+        *[f'  - "{k}"' for k in ("public transport", "GTFS", "NeTEx", "timetables", "Transitous", "archive")],
+        f'repository-code: "{REPO_URL}"',
+    ]
+    if ids.get("doi"):
+        lines += [
+            f'doi: "{ids["doi"]}"',
+            f'url: "{ids["record_url"]}"',
+            f'date-released: "{ids.get("publication_date") or prov["archived_at"][:10]}"',
+            "identifiers:",
+            "  - type: doi",
+            f'    value: "{ids["concept_doi"]}"',
+            "    description: All versions of this record (concept DOI).",
+        ]
+    (directory / "CITATION.cff").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+# ---------------------------------------------------------------- README
+
+def write_readme(directory: Path, prov: Dict, ids: Optional[Dict] = None) -> None:
+    from jinja2 import Environment, FileSystemLoader
+    ids = _ids(ids)
+    rows = read_catalog(directory / "catalog.csv")
+    env = Environment(loader=FileSystemLoader(Path(__file__).parent.parent / "templates"),
+                      keep_trailing_newline=True)
+    files = _files(directory) + [n for n in ("croissant.json", "CITATION.cff", "sha256sums.txt", "00_README.md")
+                                 if not (directory / n).exists()]
+    text = env.get_template("README.md.jinja2").render(
+        p=prov, ids=ids, s=_summary(prov, rows), title=_title(prov),
+        files=[(f, FILE_DESCRIPTIONS.get(f, "Shard: uncompressed ZIP of original feed files (see catalog.csv).")
+                if not f.startswith("feeds_") else "Shard: uncompressed ZIP of original feed files (see catalog.csv).")
+               for f in sorted(set(files))],
+        client=CLIENT_FILE, cite=_citation_text(prov, ids),
+    )
+    (directory / "00_README.md").write_text(text, encoding="utf-8")
+
+
+# ---------------------------------------------------------------- client
+
+def write_client(directory: Path, ids: Optional[Dict] = None) -> None:
+    """Copy the download client and scripts, with this record's IDs filled in."""
+    ids = _ids(ids)
+    src = Path(__file__).parent
+    for name in (CLIENT_FILE, "download_all.sh", "download_all.ps1"):
+        text = (src / name).read_text(encoding="utf-8")
+        if ids.get("record_id"):
+            text = re.sub(r'(RECORD_ID\s*=\s*)"[^"]*"', rf'\g<1>"{ids["record_id"]}"', text, count=1)
+            text = re.sub(r'(CONCEPT_ID\s*=\s*)"[^"]*"', rf'\g<1>"{ids["concept_id"]}"', text, count=1)
+            text = re.sub(r'(ZENODO_URL\s*=\s*)"[^"]*"', rf'\g<1>"{ids["base_url"]}"', text, count=1)
+        (directory / name).write_text(text, encoding="utf-8", newline="\n")
+        if name.endswith(".sh"):
+            (directory / name).chmod(0o755)
+
+
+# ---------------------------------------------------------------- all
+
+def write_sha256sums(directory: Path) -> None:
+    lines = [f"{sha256_file(directory / n)}  {n}" for n in _files(directory) if n != "sha256sums.txt"]
+    (directory / "sha256sums.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def write_all(directory: Path, prov: Dict, ids: Optional[Dict] = None) -> None:
+    """Write every metadata file; order matters (README lists the others)."""
+    directory = Path(directory)
+    write_client(directory, ids)
+    write_datapackage(directory, prov, ids)
+    write_croissant(directory, prov, ids)
+    write_citation(directory, prov, ids)
+    write_readme(directory, prov, ids)
+    write_sha256sums(directory)
+
+
+def read_provenance(directory: Path) -> Dict:
+    return json.loads((Path(directory) / "datapackage.json").read_text(encoding="utf-8"))["transitous_snapshot"]
+
+
+def stamp(directory: Path, ids: Dict) -> None:
+    """Rewrite all metadata with the record's reserved DOI and IDs (before upload)."""
+    write_all(directory, read_provenance(directory), ids)
+
+
+def identifiers(base_url: str, record_id: str, concept_id: str, doi: str) -> Dict:
+    """Identifier set for stamp(); base_url is https://zenodo.org or the sandbox."""
+    prefix = doi.split("/", 1)[0]
+    return {
+        "base_url": base_url,
+        "record_id": str(record_id),
+        "concept_id": str(concept_id),
+        "doi": doi,
+        "concept_doi": f"{prefix}/zenodo.{concept_id}",
+        "record_url": f"{base_url}/records/{record_id}",
+        "publication_date": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+    }

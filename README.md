@@ -23,9 +23,7 @@ This project follows the **[Bus Open Data Service Zenodo Strategy](https://zenod
 
 ### Workflow
 ### Deployment
-This project uses a [fork of the `zen` library](https://github.com/e-kotov/zen/tree/fix/metabase-list-string-init) to fix a critical bug in metadata handling.
-We are tracking the upstream pull request here: [Open-Earth-Monitor/zen#14](https://github.com/Open-Earth-Monitor/zen/pull/14).
-Once merged, we should revert to the official package.
+Uploads use the Zenodo InvenioRDM REST API directly (`src/zenodo_upload.py`); no Zenodo client library is needed.
 
 GitHub Actions (`.github/workflows/archive.yml`) builds one Zenodo version per run. There are two Zenodo records: **processed feeds** (`https://api.transitous.org/gtfs/`) and **unprocessed source feeds** (`https://api.transitous.org/source-data/raw/`). The monthly schedule archives both; it stays disabled until the 2026 backfill from the weekly mirror is published.
 1.  **Trigger:** GitHub Actions (Cron Schedule).
@@ -110,31 +108,31 @@ This project uses **[uv](https://github.com/astral-sh/uv)** for fast Python pack
 
 ## 📜 Scripts Reference
 
-### Core Scripts (`src/`)
+### Pipeline (`src/`)
+
+| Module | Purpose |
+|--------|---------|
+| `archive.py` | Builds one version: discovers feeds, downloads them, writes uncompressed shards and records each feed's byte range. |
+| `feedstats.py` | Per-feed service dates, counts and stop bounding box for `catalog.csv`. |
+| `metadata.py` | `catalog.csv`, README, `datapackage.json`, `croissant.json`, `CITATION.cff`, `sha256sums.txt`; stamps the reserved DOI before upload. |
+| `zenodo_upload.py` | Uploads a version through the Zenodo (InvenioRDM) API: draft, DOI reservation, stamping, files, metadata, optional publish. |
+| `audit.py`, `discovery.py` | Licence list and directory listing parsing. |
+
+### Shipped in every record
 
 | Script | Purpose |
 |--------|---------|
-| `archive.py` | Main archiver. Downloads GTFS feeds, bundles into shards, generates Data Package. |
-| `audit.py` | Parses `license.json` and filters feeds (imported by `archive.py`). |
-| `zenodo_upload.py` | Uploads archive directory to Zenodo with versioning support. |
+| `transitous_archive.py` | Python 3.8+, standard library only. `versions`, `list`, `get`: pick a snapshot by date, filter by country, region, feed, text, bounding box or service date, download only those feeds by HTTP range request and verify SHA-256. |
+| `download_all.sh` | Download and verify a whole version (curl, sha256sum/shasum). |
+| `download_all.ps1` | The same for Windows PowerShell 5.1 and PowerShell 7. |
 
-### Download Scripts (Bundled with Archive)
+The copies in a record have that record's ID filled in; the repository copies need `--record`/`--concept`.
 
-These scripts are included in the published archive for end-users:
+### Tests
 
-| Script | Language | Purpose |
-|--------|----------|---------|
-| `download_data.py` | Python | Cross-platform downloader with progress bar |
-| `download_data.sh` | Bash | Unix shell script |
-| `download_data.ps1` | PowerShell | Windows-native script |
-| `download_data.R` | R | For researchers using R |
-
-### Experiments (`experiments/`)
-
-| Script | Purpose |
-|--------|---------|
-| `benchmark_hashing.py` | Benchmarks MD5 vs SHA-256 performance |
-| `test_zenodo_flow.sh` | End-to-end test of Zenodo versioning (Sandbox) |
+- `uv run pytest tests` — unit tests (offsets incl. ZIP64, statistics, client selection).
+- `sh tests/sandbox_e2e.sh WORK_DIR` — publishes two small versions on sandbox.zenodo.org and checks date selection, range downloads, `download_all.sh` and DOI stamping (needs a sandbox token in `.env`).
+- CI (`.github/workflows/ci.yml`) runs the unit tests and the download scripts on Linux and Windows against a published sandbox record.
 
 ---
 
@@ -201,6 +199,13 @@ uv run python src/zenodo_upload.py dist/archive --publish
 -s, --shard       Filter by shard filename (e.g. feeds_abc.zip)
 --dry-run         Print what would be done without downloading
 -q, --quiet       Suppress progress output
+--live-raw        Archive the unprocessed feeds (api.transitous.org/source-data/raw/)
+--mirror-snapshot YYYY-MM-DD   Archive a dated weekly mirror snapshot
+--license-json    Path or URL of the licence list (needed for raw mirror snapshots)
+--license-origin  Where a local licence list came from (recorded instead of its path)
+--snapshot-date   Override the capture date recorded as the version
+--variant         processed or raw (normally inferred)
+--workers         Shards downloaded in parallel (default 4; 1 for the mirror)
 ```
 
 ### `src/zenodo_upload.py`
@@ -208,9 +213,9 @@ uv run python src/zenodo_upload.py dist/archive --publish
 <directory>       Directory containing files to upload (required)
 --concept-id      Existing concept ID for versioning
 --sandbox         Use sandbox.zenodo.org for testing
---publish         Publish immediately (otherwise saves as draft)
--q, --quiet       Suppress progress output
+--publish         Publish immediately (otherwise leaves a draft for review)
 ```
+Without `--concept-id`, the variant's `ZENODO_CONCEPT_ID_PROCESSED` / `ZENODO_CONCEPT_ID_RAW` is used; if that is unset, a new record is created.
 
 ---
 
@@ -223,6 +228,8 @@ ZENODO_TOKEN=your_api_token_here
 ZENODO_SANDBOX=true  # Optional: use Sandbox by default
 ZENODO_CONCEPT_ID_PROCESSED=  # Optional: concept of the processed-feeds record
 ZENODO_CONCEPT_ID_RAW=        # Optional: concept of the raw-feeds record
+ZENODO_CONCEPT_DOI_PROCESSED= # Optional: links the raw record to the processed one (isVariantFormOf)
+ZENODO_CONCEPT_DOI_RAW=       # Optional: links the processed record to the raw one
 ```
 
 The scripts automatically load these via `python-dotenv`.

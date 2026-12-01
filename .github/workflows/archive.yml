@@ -131,15 +131,22 @@ jobs:
         run: |
           sha256sum -c --quiet sha256sums.txt
           python3 - <<'EOF'
-          import csv, json, zipfile, collections
+          import csv, hashlib, json, collections
           rows = list(csv.DictReader(open("catalog.csv", encoding="utf-8")))
-          by_shard = collections.Counter(r["shard_file"] for r in rows)
-          for shard, n in sorted(by_shard.items()):
-              members = zipfile.ZipFile(shard).namelist()
-              assert len(members) == n, (shard, len(members), n)
+          # Every feed's catalogued byte range must hash to its SHA-256
+          bad = 0
+          for r in rows:
+              with open(r["shard_file"], "rb") as f:
+                  f.seek(int(r["offset"]))
+                  h, left = hashlib.sha256(), int(r["length"])
+                  while left:
+                      b = f.read(min(left, 1 << 20)); h.update(b); left -= len(b)
+              bad += h.hexdigest() != r["sha256"]
+          assert bad == 0, f"{bad} byte ranges do not match"
+          status = collections.Counter(r["parse_status"] for r in rows)
           snap = json.load(open("datapackage.json"))["transitous_snapshot"]
-          print(f"{len(rows)} feeds in {len(by_shard)} shards; snapshot {snap['snapshot_date']} ({snap['variant']}) from {snap['source_url']}")
-          print(f"{snap['files_not_in_license_list']} of {snap['files_in_listing']} listed files have no licence entry")
+          print(f"{len(rows)} feeds, all byte ranges verified; snapshot {snap['snapshot_date']} ({snap['variant']}) from {snap['source_url']}")
+          print("parse_status:", dict(status))
           EOF
           ls -l
           du -sh .
@@ -151,6 +158,8 @@ jobs:
           ZENODO_TOKEN: ${{ secrets.ZENODO_TOKEN }}
           ZENODO_CONCEPT_ID_PROCESSED: ${{ vars.ZENODO_CONCEPT_ID_PROCESSED }}
           ZENODO_CONCEPT_ID_RAW: ${{ vars.ZENODO_CONCEPT_ID_RAW }}
+          ZENODO_CONCEPT_DOI_PROCESSED: ${{ vars.ZENODO_CONCEPT_DOI_PROCESSED }}
+          ZENODO_CONCEPT_DOI_RAW: ${{ vars.ZENODO_CONCEPT_DOI_RAW }}
           ZENODO_SANDBOX: ${{ vars.ZENODO_SANDBOX || 'false' }}
           PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
         run: |
