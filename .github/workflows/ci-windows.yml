@@ -1,0 +1,44 @@
+name: CI (Windows)
+
+# The download client runs on Windows consoles (code pages such as cp1252),
+# which once crashed it on the feed name "Chișinău". Runs only
+# when the client or this workflow changes.
+on:
+  push:
+    paths: [src/transitous_archive.py, .github/workflows/ci-windows.yml]
+  pull_request:
+    paths: [src/transitous_archive.py, .github/workflows/ci-windows.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SANDBOX_CONCEPT: "652956"
+  SANDBOX_RECORD: "652960"   # snapshot 2026-11-30 (raw, Moldova slice)
+
+jobs:
+  client:
+    runs-on: windows-latest
+    env:
+      # No checkout: Windows cannot hold some file names in this repository
+      # (".agent/...:..."), even sparsely. Fetch the client of the tested commit;
+      # for a pull request that is its head commit, not GitHub's merge commit.
+      SRC: https://raw.githubusercontent.com/${{ github.event.pull_request.head.repo.full_name || github.repository }}/${{ github.event.pull_request.head.sha || github.sha }}/src
+    steps:
+      - name: Python client of this commit
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -UseBasicParsing -OutFile transitous_archive.py "$env:SRC/transitous_archive.py"
+          python transitous_archive.py get --sandbox --concept $env:SANDBOX_CONCEPT --date 2026-11-30 --country MD --out got
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if ((Get-ChildItem got/2026-11-30/*.zip).Count -ne 3) { exit 1 }
+          python transitous_archive.py get --sandbox --record $env:SANDBOX_RECORD --country MD --out got2
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python transitous_archive.py download-all --sandbox --record $env:SANDBOX_RECORD --out whole
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Same in Windows PowerShell 5.1 console
+        shell: powershell
+        run: |
+          python transitous_archive.py list --sandbox --record $env:SANDBOX_RECORD --country MD
+          if ($LASTEXITCODE -ne 0) { exit 1 }

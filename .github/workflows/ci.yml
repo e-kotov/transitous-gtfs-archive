@@ -8,8 +8,8 @@ on:
 # Download tests use a published sandbox record (sandbox records can be wiped;
 # rerun tests/sandbox_e2e.sh and update these IDs if they disappear).
 env:
-  SANDBOX_CONCEPT: "652892"
-  SANDBOX_RECORD: "652894"   # snapshot 2026-11-30 (raw, Moldova slice)
+  SANDBOX_CONCEPT: "652956"
+  SANDBOX_RECORD: "652960"   # snapshot 2026-11-30 (raw, Moldova slice)
 
 jobs:
   unit:
@@ -31,40 +31,11 @@ jobs:
           python3 src/transitous_archive.py get --sandbox --concept "$SANDBOX_CONCEPT" --date 2026-11-30 --country MD --out got | tee get.log
           grep -q "^Snapshot 2026-11-30 " get.log
           test "$(find got/2026-11-30 -name "*.zip" | wc -l)" -eq 3
+      - name: Whole version with the Python client
+        run: |
+          python3 src/transitous_archive.py download-all --sandbox --record "$SANDBOX_RECORD" --out whole
+          cd whole/2026-11-30 && sha256sum -c --quiet sha256sums.txt
       - name: download_all.sh of this commit
         run: |
           sed 's#^ZENODO_URL=.*#ZENODO_URL="https://sandbox.zenodo.org"#' src/download_all.sh > dl.sh
           sh dl.sh "$SANDBOX_RECORD" all
-
-  # No checkout: Windows cannot hold some file names in this repository
-  # (".agent/...:..."), even with a sparse checkout. The job downloads this
-  # commit's scripts instead and tests them against the sandbox record.
-  download-windows:
-    runs-on: windows-latest
-    env:
-      SRC: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/src
-    steps:
-      - name: Python client of this commit
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force src | Out-Null
-          foreach ($f in "transitous_archive.py", "download_all.ps1") {
-            Invoke-WebRequest -UseBasicParsing -OutFile "src/$f" "$env:SRC/$f"
-          }
-          python src/transitous_archive.py get --sandbox --concept $env:SANDBOX_CONCEPT --date 2026-11-30 --country MD --out got
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          if ((Get-ChildItem got/2026-11-30/*.zip).Count -ne 3) { exit 1 }
-          python src/transitous_archive.py get --sandbox --record $env:SANDBOX_RECORD --country MD --out got2
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          if ((Get-ChildItem got2/2026-11-30/*.zip).Count -ne 3) { exit 1 }
-      - name: download_all.ps1 in Windows PowerShell 5.1
-        shell: powershell
-        run: |
-          (Get-Content src/download_all.ps1) -replace '^\$ZENODO_URL = .*', '$ZENODO_URL = "https://sandbox.zenodo.org"' | Set-Content dl.ps1
-          powershell -ExecutionPolicy Bypass -File dl.ps1 -RecordId $env:SANDBOX_RECORD -Target all51
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-      - name: download_all.ps1 in PowerShell 7
-        shell: pwsh
-        run: |
-          pwsh -File dl.ps1 -RecordId $env:SANDBOX_RECORD -Target all7
-          if ($LASTEXITCODE -ne 0) { exit 1 }

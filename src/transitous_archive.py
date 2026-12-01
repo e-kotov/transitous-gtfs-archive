@@ -12,6 +12,7 @@ checking every file's SHA-256. Python 3.8+, standard library only.
     python3 transitous_archive.py list --country DE
     python3 transitous_archive.py get --date 2026-03-15 --country DE --out feeds/
     python3 transitous_archive.py get --feed de_DELFI --bbox 7.3,51.4,7.6,51.6
+    python3 transitous_archive.py download-all --date 2026-03-15 --out snapshot/
 
 Inside a Zenodo record the IDs below point to that record; the copy in the
 GitHub repository needs --record or --concept.
@@ -306,6 +307,62 @@ def download(base, record_id, rows, out_dir):
     return done
 
 
+def fetch_file(url, dest, sha256):
+    """Download one whole record file to dest and check its SHA-256.
+
+    Resumes a broken transfer from its .part file: files of a published
+    Zenodo version never change, so the bytes already received stay valid.
+    """
+    part = dest.with_name(dest.name + ".part")
+    for attempt in range(RETRIES):
+        have = part.stat().st_size if part.exists() else 0
+        try:
+            with _request(url, {"Range": f"bytes={have}-"} if have else None) as r:
+                if have and r.status != 206:
+                    have = 0                      # server sent the whole file
+                total = r.headers.get("Content-Range", "").rpartition("/")[2] if have \
+                    else r.headers.get("Content-Length", "")
+                with open(part, "ab" if have else "wb") as f:
+                    while True:
+                        block = r.read(1 << 20)
+                        if not block:
+                            break
+                        f.write(block)
+            if total.isdigit() and part.stat().st_size < int(total):
+                raise ConnectionError(f"got {part.stat().st_size} of {total} bytes")
+        except (OSError, urllib.error.URLError, http.client.HTTPException) as e:
+            print(f"  {dest.name}: interrupted ({e}); resuming")
+            time.sleep(2 ** attempt * 5)
+            continue
+        if _sha256(part) == sha256:
+            part.replace(dest)
+            return True
+        part.unlink()                             # wrong bytes: start again
+    return False
+
+
+def download_all(base, record_id, out_dir):
+    """Download and verify every file of one version, as listed in sha256sums.txt."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    sums = get_bytes(file_url(base, record_id, "sha256sums.txt"))
+    (out_dir / "sha256sums.txt").write_bytes(sums)
+    entries = [line.split(None, 1) for line in sums.decode("utf-8").splitlines() if line.strip()]
+    failed = 0
+    for sha256, name in entries:
+        name = name.strip()
+        dest = out_dir / name
+        if dest.exists() and _sha256(dest) == sha256:
+            print(f"  ok (already here) {name}")
+            continue
+        print(f"  downloading {name}")
+        if fetch_file(file_url(base, record_id, name), dest, sha256):
+            print(f"  ok {name}")
+        else:
+            print(f"  FAILED {name}")
+            failed += 1
+    return failed
+
+
 # ---------------------------------------------------------------- CLI
 
 def main(argv=None):
@@ -341,6 +398,11 @@ def main(argv=None):
     common(g)
     g.add_argument("--out", default="transitous_feeds", help="output folder (a subfolder per version is used)")
     g.add_argument("--all", action="store_true", help="allow downloading every feed when no filter is given")
+    a = sub.add_parser("download-all", help="download and verify every file of one version (shards and metadata)")
+    common(a, selecting=False)
+    a.add_argument("--date", type=iso_date, help="use the latest snapshot on or before this date (YYYY-MM-DD)")
+    a.add_argument("--version", type=iso_date, help="use this snapshot (its date, YYYY-MM-DD)")
+    a.add_argument("--out", default="transitous_archive", help="output folder (a subfolder per version is used)")
     args = ap.parse_args(argv)
 
     if args.command == "versions":
@@ -353,6 +415,12 @@ def main(argv=None):
         return 0
 
     base, version = resolve(args)
+    if args.command == "download-all":
+        out = Path(args.out) / version["version"]
+        print(f"Snapshot {version['version']} (record {version['record_id']}) -> {out}")
+        failed = download_all(base, version["record_id"], out)
+        print(f"Done: all files verified in {out}" if not failed else f"{failed} file(s) FAILED")
+        return 1 if failed else 0
     rows = select(load_catalog(base, version["record_id"]), args)
     filters = any(getattr(args, k) for k in ("country", "region", "feed", "search", "bbox", "active_on"))
     print(f"Snapshot {version['version']} (record {version['record_id']}): {len(rows)} feeds selected, "

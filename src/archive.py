@@ -67,21 +67,17 @@ MAX_RETRIES = 3
 RETRY_DELAY = 5  # seconds
 CHUNK_SIZE = 8192  # 8KB chunks for streaming
 
-# Alphabetical buckets for stable sharding
-SHARD_BUCKETS = {
-    'abc': 'abc', 'def': 'def', 'ghi': 'ghi', 'jkl': 'jkl',
-    'mno': 'mno', 'pqr': 'pqr', 'stu': 'stu', 'vwx': 'vwx', 'yz': 'yz'
-}
-
 def get_shard_name(country_code: str) -> str:
-    """Determine the shard name based on the first character of country code."""
+    """One shard per first letter of the country code: feeds_a.zip ... feeds_z.zip.
+
+    Stable across versions (feeds_g.zip always holds GB) and small enough
+    (largest about 2.8 GB in November 2026) for one upload per shard; at most
+    26 shards plus about 13 other files, under Zenodo's 100 files per record.
+    """
     if not country_code or country_code.lower() == "misc":
         return "feeds_misc.zip"
     char = country_code[0].lower()
-    for bucket in SHARD_BUCKETS:
-        if char in bucket:
-            return f"feeds_{bucket}.zip"
-    return "feeds_misc.zip"
+    return f"feeds_{char}.zip" if "a" <= char <= "z" else "feeds_misc.zip"
 
 
 def parse_http_date(date_str: str) -> Optional[tuple[int, int, int, int, int, int]]:
@@ -426,7 +422,7 @@ def download_all_feeds(
         output_dir: Directory to save feeds
         limit: Total limit on number of feeds to download
         country: Optional country code to filter (e.g. 'LI')
-        shard_filter: Optional shard filename to filter (e.g. 'feeds_abc.zip')
+        shard_filter: Optional shard filename to filter (e.g. 'feeds_a.zip')
         dry_run: If True, only print what would be done
         verbose: If True, print progress information
         base_url: Directory listing to archive (Transitous API or a dated
@@ -643,7 +639,7 @@ def main():
         "-s", "--shard",
         type=str,
         default=None,
-        help="Filter by shard filename (e.g. feeds_abc.zip)"
+        help="Filter by shard filename (e.g. feeds_a.zip)"
     )
     
     parser.add_argument(

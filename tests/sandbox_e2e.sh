@@ -43,7 +43,7 @@ $C get --sandbox --concept "$CONCEPT" --date 2026-11-30 --country MD --out "$WOR
 grep -q "^Snapshot 2026-11-30 " "$WORK/get-old.log"
 $C get --sandbox --concept "$CONCEPT" --country MD --out "$WORK/got" | tee "$WORK/get-latest.log"
 grep -q "^Snapshot $NEW_V " "$WORK/get-latest.log"
-python3 -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$WORK/old/feeds_mno.zip" "$WORK/unzipped"
+python3 -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$WORK/old/feeds_m.zip" "$WORK/unzipped"
 for f in "$WORK/unzipped"/*; do cmp "$f" "$WORK/got/2026-11-30/$(basename "$f")"; done
 echo "range downloads byte-identical to shard members"
 

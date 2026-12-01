@@ -32,7 +32,7 @@ Without Python, every feed can be fetched with plain `curl`: look up its `shard_
 curl -L -r OFFSET-$((OFFSET+LENGTH-1)) -o FEED.zip "{{ ids.record_url or 'https://zenodo.org/records/RECORD' }}/files/SHARD?download=1"
 ```
 
-To download and verify the whole version (about {{ "%.1f" | format(s.bytes / 1e9) }} GB), run `sh download_all.sh` (macOS, Linux) or `powershell -ExecutionPolicy Bypass -File download_all.ps1` (Windows).
+To download and verify the whole version (about {{ "%.1f" | format(s.bytes / 1e9) }} GB), run `python3 {{ client }} download-all` (any system with Python 3.8+, including Windows) or `sh download_all.sh` (macOS, Linux; needs curl).
 
 ## What is in a version
 
@@ -42,7 +42,7 @@ To download and verify the whole version (about {{ "%.1f" | format(s.bytes / 1e9
 | `{{ name }}` | {{ description }} |
 {%- endfor %}
 
-Zenodo allows at most 100 files per record, so the feeds are grouped into shards by the first letter of their region code. A shard is a ZIP **without compression**: each feed inside is byte-for-byte the file Transitous served, and its position in the shard is recorded in `catalog.csv`. Unzipping a shard with any ZIP tool also works.
+Zenodo allows at most 100 files per record, so the feeds are grouped into shards by the first letter of their region code (`feeds_d.zip` holds Germany, Denmark and the other regions starting with d). A shard is a ZIP **without compression**: each feed inside is byte-for-byte the file Transitous served, and its position in the shard is recorded in `catalog.csv`. Unzipping a shard with any ZIP tool also works.
 
 ### catalog.csv
 
@@ -79,7 +79,7 @@ In this version: {{ s.parsed }} of {{ s.feeds }} feeds parsed; service dates ran
 
 - **Feeds:** each feed keeps the licence its publisher stated, listed per feed in `catalog.csv`, `license.json` and `01_LICENSE.md`. Some require attribution or share-alike, a few restrict commercial use, and some state no licence. No licence in this list applies to the feeds as a whole.
 - **Catalog, documentation and metadata files** (`catalog.csv`, `00_README.md`, `01_LICENSE.md`, `datapackage.json`, `croissant.json`, `CITATION.cff`, `sha256sums.txt`): CC0 1.0. `license.json` is CC0 1.0 from Transitous; `config.yml` and the Lua scripts are Transitous project files under the licences in its repository.
-- **Download scripts** (`{{ client }}`, `download_all.sh`, `download_all.ps1`): MIT.
+- **Download scripts** (`{{ client }}`, `download_all.sh`): MIT.
 
 ## How to cite
 

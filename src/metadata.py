@@ -109,7 +109,6 @@ FILE_DESCRIPTIONS = {
     "transitous_scripts.zip": "Transitous Lua preprocessing scripts at the time of the snapshot.",
     CLIENT_FILE: "Download client (Python 3.8+, standard library): pick a version by date, select feeds, fetch them by byte range and verify.",
     "download_all.sh": "Download and verify every file of this version (macOS/Linux, curl).",
-    "download_all.ps1": "Download and verify every file of this version (Windows PowerShell).",
 }
 
 
@@ -512,7 +511,7 @@ def write_client(directory: Path, ids: Optional[Dict] = None) -> None:
     """Copy the download client and scripts, with this record's IDs filled in."""
     ids = _ids(ids)
     src = Path(__file__).parent
-    for name in (CLIENT_FILE, "download_all.sh", "download_all.ps1"):
+    for name in (CLIENT_FILE, "download_all.sh"):
         text = (src / name).read_text(encoding="utf-8")
         if ids.get("record_id"):
             text = re.sub(r'(RECORD_ID\s*=\s*)"[^"]*"', rf'\g<1>"{ids["record_id"]}"', text, count=1)

@@ -30,11 +30,11 @@ Each Zenodo version of a record is one dated snapshot. The 2026 backfill uses th
 
 ## What a version contains
 
-- `feeds_*.zip`: the feed files, unchanged, in uncompressed ZIP shards grouped by the first letter of the region code. A Zenodo record holds at most 100 files, so one file per feed is not possible.
+- `feeds_*.zip`: the feed files, unchanged, in uncompressed ZIP shards, one per first letter of the region code (`feeds_a.zip` ... `feeds_z.zip`). A Zenodo record holds at most 100 files, so one file per feed is not possible.
 - `catalog.csv`: one row per feed with its shard, byte offset and length (one feed = one HTTP range request), SHA-256, licence and attribution fields, source, service period, counts and stop bounding box.
 - `license.json` (the Transitous licence list, unchanged), `01_LICENSE.md` (rendered attribution), `config.yml` and `transitous_scripts.zip` where the source has them.
 - `00_README.md`, `datapackage.json` (Data Package v2), `croissant.json` (Croissant 1.1), `CITATION.cff`, `sha256sums.txt`. The reserved DOI is written into these files before upload.
-- Download scripts: `transitous_archive.py`, `download_all.sh`, `download_all.ps1`.
+- Download scripts: `transitous_archive.py` (selected feeds, or the whole version with `download-all`) and `download_all.sh`.
 
 ## Getting data from the archive
 
@@ -43,7 +43,7 @@ python3 src/transitous_archive.py versions --concept CONCEPT_ID
 python3 src/transitous_archive.py get --concept CONCEPT_ID --date 2026-03-15 --country DE --out feeds/
 ```
 
-`get` picks the latest snapshot on or before the date, downloads only the selected feeds by byte range and checks each SHA-256. The copies inside a record already know their record, so `--concept` is not needed there. `download_all.sh` / `download_all.ps1` download and verify a whole version.
+`get` picks the latest snapshot on or before the date, downloads only the selected feeds by byte range and checks each SHA-256. The copies inside a record already know their record, so `--concept` is not needed there. `transitous_archive.py download-all` (any system, including Windows) and `download_all.sh` (macOS, Linux) download and verify a whole version.
 
 ## Running the archiver
 
@@ -94,7 +94,7 @@ uv run python -m src.zenodo_upload --discard-draft RECORD_ID        # recovery a
 | `src/metadata.py` | Catalog, README, Data Package, Croissant, CITATION.cff, checksums; DOI stamping. |
 | `src/zenodo_upload.py` | Upload through the Zenodo (InvenioRDM) API with the safety rules above. |
 | `src/discovery.py`, `src/audit.py` | Directory listing and licence list parsing. |
-| `src/transitous_archive.py`, `src/download_all.{sh,ps1}` | Download scripts shipped in every version. |
+| `src/transitous_archive.py`, `src/download_all.sh` | Download scripts shipped in every version. |
 | `zenodo_metadata.yaml` | Zenodo record metadata (title, rights, subjects, description, method). |
 | `provenance/` | Licence lists kept for raw mirror snapshots, which have none. |
 
@@ -103,7 +103,7 @@ uv run python -m src.zenodo_upload --discard-draft RECORD_ID        # recovery a
 - `uv run pytest tests`: byte offsets (including ZIP64), resume and changed-file handling, statistics, client selection, upload guards, catalog redaction.
 - `sh tests/validate_metadata.sh` inside a built version: Data Package v2 schema, frictionless, Croissant (validate and load), CITATION.cff.
 - `sh tests/sandbox_e2e.sh WORK_DIR`: publishes small versions on sandbox.zenodo.org and checks version order, date selection, range downloads, `download_all.sh` and DOI stamping (needs a sandbox token in `.env`).
-- CI (`.github/workflows/ci.yml`): unit tests, and this commit's download scripts on Linux, Windows PowerShell 5.1 and PowerShell 7 against a sandbox record.
+- CI (`.github/workflows/ci.yml`): unit tests, and this commit's download scripts on Linux against a sandbox record. `ci-windows.yml` runs the Python client on Windows when it changes.
 
 ## Licences
 

@@ -260,3 +260,20 @@ def test_catalog_redacts_keys_and_keeps_attribution(tmp_path):
     assert [l["name"] for l in dp["licenses"]] == ["various"]
     assert dp["sources"][1]["path"] == "https://example.org/license.json"
     assert "license:" not in (d / "CITATION.cff").read_text()
+
+
+def test_client_download_all_resumes_whole_files(tmp_path):
+    """download-all fetches whole record files; a broken transfer resumes."""
+    payload = bytes(range(256)) * 4096
+    calls = []
+    server = _flaky_server([payload], calls)
+    try:
+        client.RETRIES, sleep = 3, client.time.sleep
+        client.time.sleep = lambda s: None
+        ok = client.fetch_file(f"http://127.0.0.1:{server.server_port}/f", tmp_path / "f.zip",
+                               hashlib.sha256(payload).hexdigest())
+    finally:
+        client.time.sleep = sleep
+        server.shutdown()
+    assert ok and (tmp_path / "f.zip").read_bytes() == payload
+    assert calls[0] == 0 and calls[1] > 0

@@ -37,7 +37,7 @@ rights:
     description: {en: "catalog.csv, 00_README.md, 01_LICENSE.md, datapackage.json, croissant.json, CITATION.cff and sha256sums.txt. Does not apply to the feeds."}
     link: "https://creativecommons.org/publicdomain/zero/1.0/"
   - title: {en: "Download client and scripts only: MIT"}
-    description: {en: "transitous_archive.py, download_all.sh and download_all.ps1. Does not apply to the feeds."}
+    description: {en: "transitous_archive.py and download_all.sh. Does not apply to the feeds."}
     link: "https://opensource.org/licenses/MIT"
 
 subjects:
@@ -87,8 +87,8 @@ description: >-
   snapshot for a date and download only the feeds you need, for example
   <code>python3 transitous_archive.py get --date YYYY-MM-DD --country DE</code> (the latest snapshot on or before that date). It reads
   <code>catalog.csv</code>, fetches each feed's bytes from its shard with HTTP range requests
-  and verifies its SHA-256. <code>download_all.sh</code> / <code>download_all.ps1</code>
-  download and verify a whole version. 00_README.md explains everything else.</p>
+  and verifies its SHA-256. <code>python3 transitous_archive.py download-all</code> (any system)
+  or <code>download_all.sh</code> (macOS, Linux) download and verify a whole version. 00_README.md explains everything else.</p>
   <h3>Files</h3>
   <p>Feeds are stored unchanged in uncompressed shard ZIPs (<code>feeds_*.zip</code>, grouped
   by the first letter of the region code) because a Zenodo record holds at most 100 files.
