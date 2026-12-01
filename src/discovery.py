@@ -64,15 +64,19 @@ def parse_directory_listing(html: str) -> List[Dict]:
         next_sibling = a.next_sibling
         last_modified = None
         
+        size = None
         if next_sibling and isinstance(next_sibling, str):
-            # Regex to match: 30-Dec-2025 19:56
-            match = re.search(r'(\d{2}-[a-zA-Z]{3}-\d{4}\s\d{2}:\d{2})', next_sibling)
+            # "30-Dec-2025 19:56            14481006" (nginx autoindex: date, then bytes)
+            match = re.search(r'(\d{2}-[a-zA-Z]{3}-\d{4}\s\d{2}:\d{2})\s+(\d+)?', next_sibling)
             if match:
                 last_modified = match.group(1)
-                
+                if match.group(2):
+                    size = int(match.group(2))
+
         results.append({
             'filename': filename,
-            'last_modified': last_modified
+            'last_modified': last_modified,
+            'listing_size': size,
         })
         
     return results
@@ -126,6 +130,7 @@ def enrich_file_metadata(
             # Merge discovered date into license metadata
             meta = license_lookup[filename].copy()
             meta['source_last_modified'] = last_modified
+            meta['listing_size'] = discovered.get('listing_size')
             meta['metadata_source'] = 'license_and_directory'
             
             # CRITICAL: Always use the Transitous mirror URL for the download phase
@@ -145,6 +150,7 @@ def enrich_file_metadata(
                 'url': mirror_url,
                 'source_url': mirror_url, # Fallback if no license data
                 'source_last_modified': last_modified,
+                'listing_size': discovered.get('listing_size'),
                 'metadata_source': 'directory_only',
                 'in_license_list': False,
                 # Basic country code extraction from filename (e.g. 'at_Linz' -> 'at')

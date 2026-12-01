@@ -54,6 +54,11 @@ on:
         required: false
         default: false
         type: boolean
+      new_record:
+        description: 'Start a NEW Zenodo record (only for the first version of a variant)'
+        required: false
+        default: false
+        type: boolean
 
 # Never run two archive jobs at once: Zenodo versions must be created in order
 concurrency:
@@ -152,6 +157,22 @@ jobs:
           du -sh .
           df -h /
 
+      - name: Validate Metadata
+        working-directory: ./output/feeds
+        run: |
+          uvx --quiet frictionless validate --resource-name catalog datapackage.json
+          uvx --quiet --from mlcroissant mlcroissant validate --jsonld croissant.json
+          uvx --quiet --from mlcroissant mlcroissant load --jsonld croissant.json --record_set catalog --num_records 100000 > /dev/null
+          uvx --quiet cffconvert --validate -i CITATION.cff
+
+      - name: Keep Metadata for Inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: metadata-${{ matrix.source }}
+          path: |
+            output/feeds/*
+            !output/feeds/feeds_*.zip
+
       - name: Upload to Zenodo
         if: ${{ github.event_name == 'schedule' || inputs.upload }}
         env:
@@ -162,7 +183,9 @@ jobs:
           ZENODO_CONCEPT_DOI_RAW: ${{ vars.ZENODO_CONCEPT_DOI_RAW }}
           ZENODO_SANDBOX: ${{ vars.ZENODO_SANDBOX || 'false' }}
           PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
+          NEW_RECORD: ${{ inputs.new_record || 'false' }}
         run: |
           set -- ./output/feeds
           if [ "$PUBLISH" = "true" ]; then set -- "$@" --publish; fi
+          if [ "$NEW_RECORD" = "true" ]; then set -- "$@" --new-record; fi
           uv run python -m src.zenodo_upload "$@"

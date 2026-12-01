@@ -10,10 +10,10 @@ Each version of this record is one dated snapshot. Use the version list on Zenod
 
 ## Quick start
 
-Get every German feed as it was archived closest before 15 March 2026 (Python 3.8 or newer, no extra packages):
+Get every German feed from the latest snapshot on or before a date, here this version's own date (Python 3.8 or newer, no extra packages):
 
 ```sh
-python3 {{ client }} get --date 2026-03-15 --country DE --out feeds/
+python3 {{ client }} get --date {{ p.snapshot_date }} --country DE --out feeds/
 ```
 
 The client finds the right version, reads its `catalog.csv`, downloads **only the bytes of the selected feeds** (HTTP range requests, not whole shards) and checks each file's SHA-256. Other useful commands:
@@ -22,8 +22,8 @@ The client finds the right version, reads its `catalog.csv`, downloads **only th
 python3 {{ client }} versions                          # all snapshots with their dates
 python3 {{ client }} list --country CH                 # feeds in the latest snapshot
 python3 {{ client }} list --bbox 7.3,51.4,7.6,51.6     # feeds whose stops cover an area (lon/lat)
-python3 {{ client }} get --feed de_DELFI --date 2026-06-01
-python3 {{ client }} get --active-on 2026-07-01 --country AT   # only feeds with service on that day
+python3 {{ client }} get --feed de_DELFI --date {{ p.snapshot_date }}
+python3 {{ client }} get --active-on {{ p.snapshot_date }} --country AT   # only feeds with service on that day
 ```
 
 Without Python, every feed can be fetched with plain `curl`: look up its `shard_file`, `offset` and `length` in `catalog.csv`, then

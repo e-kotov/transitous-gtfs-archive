@@ -63,6 +63,20 @@ class Zenodo:
             raise RuntimeError(f"{e}\nIs a previous version still an unpublished draft? Publish or "
                                "discard it on Zenodo first; versions must be created one at a time.")
 
+    def versions(self, concept_id: str) -> list:
+        """Version strings of all published versions of the record."""
+        latest = self._call("GET", f"/records/{concept_id}/versions/latest")
+        out, page = [], 1
+        while True:
+            res = self._call("GET", f"/records/{latest['id']}/versions", params={"size": 100, "page": page})
+            out += [h["metadata"].get("version", "") for h in res["hits"]["hits"]]
+            if len(out) >= res["hits"]["total"] or not res["hits"]["hits"]:
+                return out
+            page += 1
+
+    def discard(self, rid: str) -> None:
+        self.s.delete(f"{self.base}/api/records/{rid}/draft", timeout=120)
+
     def reserve_doi(self, rid: str) -> Dict:
         return self._call("POST", f"/records/{rid}/draft/pids/doi")
 
@@ -140,13 +154,35 @@ def build_metadata(prov: Dict, summary: Dict, companion_doi: Optional[str] = Non
 
 
 def upload_directory(directory: Path, base: str, token: str, concept_id: Optional[str],
-                     publish: bool = False, companion_doi: Optional[str] = None) -> Dict:
+                     publish: bool = False, companion_doi: Optional[str] = None,
+                     new_record: bool = False, allow_older: bool = False) -> Dict:
     directory = Path(directory)
     prov = metadata.read_provenance(directory)
     zen = Zenodo(base, token)
 
+    # Irreversible mistakes are refused here rather than noticed later
+    if not concept_id and not new_record:
+        raise RuntimeError("No concept ID for this variant. Pass --new-record only to start a new record.")
+    if concept_id and new_record:
+        raise RuntimeError("--new-record given together with a concept ID.")
+    if concept_id and not allow_older:
+        existing = zen.versions(concept_id)
+        newest = max(existing) if existing else ""
+        if prov["snapshot_date"] <= newest:
+            raise RuntimeError(f"Snapshot {prov['snapshot_date']} is not newer than the record's newest "
+                               f"version {newest}; Zenodo would list it as latest. Upload oldest first.")
+
     draft = zen.new_version(concept_id) if concept_id else zen.new_record()
     rid = str(draft["id"])
+    try:
+        return _fill_draft(zen, directory, prov, draft, rid, base, concept_id, publish, companion_doi)
+    except BaseException:
+        print(f"Upload failed; discarding draft {rid} so it does not block the next run")
+        zen.discard(rid)
+        raise
+
+
+def _fill_draft(zen, directory, prov, draft, rid, base, concept_id, publish, companion_doi) -> Dict:
     print(f"Draft {rid} ({'new version of ' + concept_id if concept_id else 'new record'})")
     draft = zen.reserve_doi(rid)
     doi = draft["pids"]["doi"]["identifier"]
@@ -183,19 +219,22 @@ def main():
     ap.add_argument("--sandbox", action="store_true",
                     default=os.environ.get("ZENODO_SANDBOX", "").lower() == "true")
     ap.add_argument("--publish", action="store_true", help="publish (default: leave a draft)")
+    ap.add_argument("--new-record", action="store_true",
+                    help="start a new record (only for the first version of a variant)")
+    ap.add_argument("--allow-older", action="store_true", help=argparse.SUPPRESS)  # tests only
     args = ap.parse_args()
 
     token = os.environ.get("ZENODO_TOKEN")
     if not token:
         sys.exit("Set ZENODO_TOKEN.")
     variant = metadata.read_provenance(args.directory)["variant"].upper()
-    # One record per feed variant, never shared: a missing variable starts a new record
+    # One record per feed variant, never shared
     concept = args.concept_id or os.environ.get(f"ZENODO_CONCEPT_ID_{variant}")
     other = "RAW" if variant == "PROCESSED" else "PROCESSED"
     companion = os.environ.get(f"ZENODO_CONCEPT_DOI_{other}")
     try:
         result = upload_directory(args.directory, SANDBOX if args.sandbox else PRODUCTION, token,
-                                  concept, args.publish, companion)
+                                  concept, args.publish, companion, args.new_record, args.allow_older)
     except Exception as e:
         sys.exit(f"Upload failed: {e}")
     print(result)

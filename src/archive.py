@@ -133,7 +133,12 @@ def download_file(url: str, dest_path: Path, retries: int = MAX_RETRIES, progres
                         if chunk:
                             f.write(chunk)
                             sha256_hash.update(chunk)
-            
+
+            # Content-Length is gzip-free here (ZIP files are not re-encoded); a short
+            # body means a truncated transfer
+            if total_size and dest_path.stat().st_size != total_size:
+                raise requests.RequestException(
+                    f"truncated: {dest_path.stat().st_size} of {total_size} bytes")
             return sha256_hash.hexdigest()
             
         except requests.RequestException as e:
@@ -333,6 +338,14 @@ def process_shard(
         dest_path = temp_dir / url_filename
 
         checksum = download_file(feed['url'], dest_path)
+        expected = feed.get('listing_size')
+        if checksum and expected is not None and dest_path.stat().st_size != expected:
+            # A truncated download would otherwise pass every later hash check
+            if verbose:
+                print(f"⚠ {url_filename}: got {dest_path.stat().st_size} bytes, listing says {expected}; retrying")
+            checksum = download_file(feed['url'], dest_path)
+            # Still different but complete per Content-Length: the file changed on the
+            # server after the listing was read (happens on the live API); keep it
         if checksum:
             meta = feed.copy()
             meta['checksum'] = checksum

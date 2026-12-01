@@ -11,6 +11,7 @@ than "ok" and empty statistics, so one broken raw feed never fails a build.
 import csv
 import io
 import zipfile
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, Iterator, Optional
 
@@ -58,9 +59,16 @@ def _count(zf: zipfile.ZipFile, name: str) -> Optional[int]:
 def _date(value: Optional[str]) -> Optional[str]:
     """GTFS YYYYMMDD -> ISO YYYY-MM-DD; None for anything else."""
     value = (value or "").strip()
-    if len(value) == 8 and value.isdigit():
-        return f"{value[:4]}-{value[4:6]}-{value[6:]}"
-    return None
+    if len(value) != 8 or not value.isdigit():
+        return None
+    try:
+        d = datetime.strptime(value, "%Y%m%d")
+    except ValueError:          # e.g. 20260231
+        return None
+    # Placeholders such as 99991231 or 19000101 are not service dates
+    if not 1990 <= d.year <= 2100:
+        return None
+    return d.strftime("%Y-%m-%d")
 
 
 # Feeds with at least this many located stops get a trimmed bounding box:

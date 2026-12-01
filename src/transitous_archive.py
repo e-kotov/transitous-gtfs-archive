@@ -183,13 +183,66 @@ def select(rows, args):
 
 # ---------------------------------------------------------------- download
 
+def stream_range(url, group, out_dir):
+    """Stream one byte range to disk, cutting it into the feeds it contains.
+
+    Feeds are written to a .part file, hashed on the fly and renamed only if
+    the SHA-256 matches, so memory use stays small even for multi-GB feeds.
+    """
+    failed = 0
+    with _request(url, {"Range": f"bytes={group['start']}-{group['end']}"}) as r:
+        if r.status != 206:
+            raise RuntimeError(f"range request not honoured (HTTP {r.status})")
+        pos = group["start"]
+
+        def skip(n):
+            nonlocal pos
+            while n:
+                block = r.read(min(n, 1 << 20))
+                if not block:
+                    raise RuntimeError("connection closed early")
+                n -= len(block)
+                pos += len(block)
+
+        for row in group["rows"]:       # sorted by offset, non-overlapping
+            skip(int(row["offset"]) - pos)
+            dest = out_dir / row["archive_filename"]
+            part = dest.with_name(dest.name + ".part")
+            h, left = hashlib.sha256(), int(row["length"])
+            with open(part, "wb") as f:
+                while left:
+                    block = r.read(min(left, 1 << 20))
+                    if not block:
+                        raise RuntimeError("connection closed early")
+                    f.write(block)
+                    h.update(block)
+                    left -= len(block)
+                    pos += len(block)
+            if h.hexdigest() != row["sha256"]:
+                part.unlink()
+                print(f"  FAILED checksum {row['archive_filename']}")
+                failed += 1
+                continue
+            part.replace(dest)
+            print(f"  ok {row['archive_filename']}")
+    return failed
+
+
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
 def download(base, record_id, rows, out_dir):
     """Fetch selected feeds by byte range, grouped per shard; verify SHA-256."""
     out_dir.mkdir(parents=True, exist_ok=True)
     todo = []
     for row in rows:
         dest = out_dir / row["archive_filename"]
-        if dest.exists() and hashlib.sha256(dest.read_bytes()).hexdigest() == row["sha256"]:
+        if dest.exists() and _sha256(dest) == row["sha256"]:
             print(f"  ok (already here) {row['archive_filename']}")
             continue
         todo.append(row)
@@ -208,16 +261,11 @@ def download(base, record_id, rows, out_dir):
     for g in groups:
         size = g["end"] - g["start"] + 1
         print(f"  fetching {len(g['rows'])} feed(s), {size / 1e6:.1f} MB from {g['shard']}")
-        data = get_bytes(file_url(base, record_id, g["shard"]), g["start"], g["end"])
-        for row in g["rows"]:
-            a = int(row["offset"]) - g["start"]
-            blob = data[a:a + int(row["length"])]
-            if hashlib.sha256(blob).hexdigest() != row["sha256"]:
-                print(f"  FAILED checksum {row['archive_filename']}")
-                failed += 1
-                continue
-            (out_dir / row["archive_filename"]).write_bytes(blob)
-            print(f"  ok {row['archive_filename']}")
+        try:
+            failed += stream_range(file_url(base, record_id, g["shard"]), g, out_dir)
+        except (OSError, RuntimeError, urllib.error.URLError) as e:
+            print(f"  FAILED {g['shard']} bytes {g['start']}-{g['end']}: {e}")
+            failed += len(g["rows"])
     return failed
 
 

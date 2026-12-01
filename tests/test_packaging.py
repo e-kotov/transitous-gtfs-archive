@@ -17,7 +17,8 @@ def _gtfs(path, stops):
         z.writestr("routes.txt", "route_id\nr1\nr2\n")
         z.writestr("trips.txt", "trip_id\nt1\n")
         z.writestr("calendar.txt", "service_id,start_date,end_date\ns,20260105,20260630\n")
-        z.writestr("calendar_dates.txt", "service_id,date,exception_type\ns,20260801,1\ns,20250101,2\n")
+        z.writestr("calendar_dates.txt", "service_id,date,exception_type\ns,20260801,1\ns,20250101,2\n"
+                   "s,20260231,1\ns,99991231,1\n")
         z.writestr("stops.txt", "stop_id,stop_lat,stop_lon\n" +
                    "".join(f"s{i},{lat},{lon}\n" for i, (lat, lon) in enumerate(stops)))
 

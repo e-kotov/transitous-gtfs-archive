@@ -77,7 +77,7 @@ description: >-
   <h3>Getting data</h3>
   <p>Use <code>transitous_archive.py</code> (Python 3.8+, no extra packages) to pick the
   snapshot for a date and download only the feeds you need, for example
-  <code>python3 transitous_archive.py get --date 2026-03-15 --country DE</code>. It reads
+  <code>python3 transitous_archive.py get --date YYYY-MM-DD --country DE</code> (the latest snapshot on or before that date). It reads
   <code>catalog.csv</code>, fetches each feed's bytes from its shard with HTTP range requests
   and verifies its SHA-256. <code>download_all.sh</code> / <code>download_all.ps1</code>
   download and verify a whole version. 00_README.md explains everything else.</p>

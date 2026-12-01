@@ -245,9 +245,9 @@ To test uploads without affecting the production dataset, use the Zenodo Sandbox
 
 2.  **Run Test Script**:
     ```bash
-    ./experiments/test_zenodo_flow.sh
+    sh tests/sandbox_e2e.sh /tmp/transitous-e2e
     ```
-    This will create V1, then V2, and verify versioning works.
+    This publishes two small versions and checks date selection, range downloads and DOI stamping.
 
 
 

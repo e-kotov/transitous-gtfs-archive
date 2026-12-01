@@ -22,9 +22,15 @@ uv run python -m src.archive -q -o "$WORK/old" --mirror-snapshot 2026-11-30 --co
 NEW_V=$(python3 -c "import json;print(json.load(open('$WORK/new/datapackage.json'))['version'])")
 
 echo "== upload (newer snapshot first, older second)"
-uv run python -m src.zenodo_upload "$WORK/new" --sandbox --publish > "$WORK/up1.log"
+if uv run python -m src.zenodo_upload "$WORK/new" --sandbox > "$WORK/neg1.log" 2>&1; then
+  echo "FAIL: upload without concept ID and without --new-record was accepted"; exit 1; fi
+uv run python -m src.zenodo_upload "$WORK/new" --sandbox --publish --new-record > "$WORK/up1.log"
 CONCEPT=$(sed -n "s/.*'concept_id': '\([0-9]*\)'.*/\1/p" "$WORK/up1.log")
-uv run python -m src.zenodo_upload "$WORK/old" --sandbox --publish --concept-id "$CONCEPT" > "$WORK/up2.log"
+if uv run python -m src.zenodo_upload "$WORK/old" --sandbox --concept-id "$CONCEPT" > "$WORK/neg2.log" 2>&1; then
+  echo "FAIL: an older snapshot was accepted as a new version"; exit 1; fi
+grep -q "not newer than" "$WORK/neg2.log"
+# deliberately out of order, to test that the client selects by date
+uv run python -m src.zenodo_upload "$WORK/old" --sandbox --publish --concept-id "$CONCEPT" --allow-older > "$WORK/up2.log"
 OLD_REC=$(sed -n "s/.*'record_id': '\([0-9]*\)'.*/\1/p" "$WORK/up2.log")
 OLD_DOI=$(sed -n "s/.*'doi': '\([^']*\)'.*/\1/p" "$WORK/up2.log")
 echo "concept $CONCEPT, older version record $OLD_REC ($OLD_DOI)"
@@ -44,6 +50,10 @@ echo "range downloads byte-identical to shard members"
 echo "== download_all.sh"
 sh "$WORK/old/download_all.sh" "" "$WORK/all-old" | tail -1
 for f in $(cut -d' ' -f3 "$WORK/old/sha256sums.txt"); do cmp "$WORK/old/$f" "$WORK/all-old/$f"; done
+
+echo "== README quick start, verbatim"
+QS=$(grep -m1 "^python3 transitous_archive.py get --date" "$WORK/all-old/00_README.md" | sed 's/--country DE/--country MD/')
+(cd "$WORK/all-old" && $QS | tail -1)
 
 echo "== DOI stamped"
 grep -q "$OLD_DOI" "$WORK/all-old/CITATION.cff"
