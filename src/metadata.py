@@ -68,7 +68,9 @@ CATALOG_FIELDS = [
     ("service_start", "date", "sc:Date",
      "First service date: earliest calendar.txt start_date or added calendar_dates.txt date.", {}),
     ("service_end", "date", "sc:Date",
-     "Last service date: latest calendar.txt end_date or added calendar_dates.txt date.", {}),
+     "Last service date: latest calendar.txt end_date or added calendar_dates.txt date. Dates are "
+     "as the publisher states them; some use open-ended placeholders such as 2100-01-01, and dates "
+     "outside 1990-2100 or impossible dates are left empty.", {}),
     ("agency_count", "integer", "sc:Integer", "Rows in agency.txt.", {"minimum": 0}),
     ("route_count", "integer", "sc:Integer", "Rows in routes.txt.", {"minimum": 0}),
     ("trip_count", "integer", "sc:Integer", "Rows in trips.txt.", {"minimum": 0}),
@@ -76,7 +78,8 @@ CATALOG_FIELDS = [
     ("min_lon", "number", "sc:Float",
      "Bounding box of stop coordinates, WGS 84 degrees. For feeds with at least 1,000 located "
      "stops the extreme 0.1% of longitudes and of latitudes at each end are ignored, so a few "
-     "misplaced stops do not inflate the box.", {"minimum": -180, "maximum": 180}),
+     "misplaced stops do not inflate the box; smaller feeds are not trimmed, so one misplaced stop "
+     "can widen their box.", {"minimum": -180, "maximum": 180}),
     ("min_lat", "number", "sc:Float", "See min_lon.", {"minimum": -90, "maximum": 90}),
     ("max_lon", "number", "sc:Float", "See min_lon.", {"minimum": -180, "maximum": 180}),
     ("max_lat", "number", "sc:Float", "See min_lon.", {"minimum": -90, "maximum": 90}),

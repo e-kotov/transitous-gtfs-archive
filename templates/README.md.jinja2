@@ -50,7 +50,7 @@ One row per feed. Columns are defined in `datapackage.json` (Frictionless Data P
 
 - **Locating the file:** `archive_filename` (stable across versions; use it to follow a feed over time), `shard_file`, `offset`, `length`, `sha256`.
 - **Attribution:** `feed_name`, `region_code`, `country_code`, `country_name`, `license_spdx`, `license_url`, `publisher_name`, `source_url`, `in_license_list`.
-- **Content summary, read from each GTFS feed:** `parse_status`, `service_start`, `service_end`, `agency_count`, `route_count`, `trip_count`, `stop_count`, and the stop bounding box `min_lon`, `min_lat`, `max_lon`, `max_lat` (WGS 84; for feeds with at least 1,000 stops the extreme 0.1% of coordinates at each end are ignored). NeTEx feeds and feeds that cannot be read have `parse_status` other than `ok` and empty statistics.
+- **Content summary, read from each GTFS feed:** `parse_status`, `service_start`, `service_end`, `agency_count`, `route_count`, `trip_count`, `stop_count`, and the stop bounding box `min_lon`, `min_lat`, `max_lon`, `max_lat` (WGS 84; for feeds with at least 1,000 stops the extreme 0.1% of coordinates at each end are ignored, smaller feeds are not trimmed). Service dates are as the publisher states them, including open-ended placeholders such as 2100-01-01. NeTEx feeds and feeds that cannot be read have `parse_status` other than `ok` and empty statistics.
 
 In this version: {{ s.parsed }} of {{ s.feeds }} feeds parsed; service dates range from {{ s.service_start_min }} to {{ s.service_end_max }}.
 
