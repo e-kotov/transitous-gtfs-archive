@@ -8,8 +8,8 @@ on:
 # Download tests use a published sandbox record (sandbox records can be wiped;
 # rerun tests/sandbox_e2e.sh and update these IDs if they disappear).
 env:
-  SANDBOX_CONCEPT: "652269"
-  SANDBOX_RECORD: "652271"   # snapshot 2026-11-30 (raw, Moldova slice)
+  SANDBOX_CONCEPT: "652340"
+  SANDBOX_RECORD: "652342"   # snapshot 2026-11-30 (raw, Moldova slice)
 
 jobs:
   unit:

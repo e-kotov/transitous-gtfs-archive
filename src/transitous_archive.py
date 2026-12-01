@@ -224,6 +224,10 @@ def download(base, record_id, rows, out_dir):
 # ---------------------------------------------------------------- CLI
 
 def main(argv=None):
+    # Windows consoles often use a code page without characters such as "ș"
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="command", required=True)
 
