@@ -75,8 +75,8 @@ SHARD_BUCKETS = {
 
 def get_shard_name(country_code: str) -> str:
     """Determine the shard name based on the first character of country code."""
-    if not country_code:
-        return "misc"
+    if not country_code or country_code.lower() == "misc":
+        return "feeds_misc.zip"
     char = country_code[0].lower()
     for bucket in SHARD_BUCKETS:
         if char in bucket:
@@ -90,6 +90,8 @@ def parse_http_date(date_str: str) -> Optional[tuple[int, int, int, int, int, in
         return None
     try:
         dt = datetime.strptime(date_str, "%d-%b-%Y %H:%M")
+        if dt.year < 1980:          # ZIP timestamps start in 1980
+            return None
         return (dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second)
     except ValueError:
         return None
@@ -103,31 +105,53 @@ def download_file(url: str, dest_path: Path, retries: int = 8, progress: bool = 
     Very large feeds (e.g. the 2 GB British feed) can lose the connection
     mid-transfer; restarting from zero would fail the same way each time.
     The hash is computed over the finished file.
+
+    A resume sends If-Range with the validator (strong ETag, else
+    Last-Modified) of the first response, so a file that changed on the
+    server between attempts is downloaded again from the start (HTTP 200)
+    instead of joining an old start to a new end.
     """
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     if dest_path.exists():
         dest_path.unlink()
     total = None
+    validator = None
     for attempt in range(retries):
         have = dest_path.stat().st_size if dest_path.exists() else 0
         headers = dict(HTTP_HEADERS)
-        if have:
+        if have and validator:
             headers["Range"] = f"bytes={have}-"
+            headers["If-Range"] = validator
+        elif have:                             # nothing to check a resume against
+            dest_path.unlink()
+            have = 0
         try:
-            response = requests.get(url, stream=True, timeout=60, headers=headers)
-            if have and response.status_code == 200:
-                have = 0                       # server ignored Range: start over
-            elif response.status_code == 416 and total == have:
-                break                          # already complete
-            response.raise_for_status()
-            if response.status_code == 206:
-                total = int(response.headers["content-range"].rsplit("/", 1)[1])
-            else:
-                total = int(response.headers.get("content-length", 0)) or None
-            with open(dest_path, "ab" if have else "wb") as f:
-                for chunk in response.iter_content(chunk_size=1 << 16):
-                    if chunk:
-                        f.write(chunk)
+            with requests.get(url, stream=True, timeout=60, headers=headers) as response:
+                if response.status_code == 416:
+                    dest_path.unlink(missing_ok=True)   # file shrank or changed: start over
+                    total = validator = None
+                    raise requests.RequestException("HTTP 416 on resume")
+                response.raise_for_status()
+                if response.status_code == 206:
+                    unit, _, spec = response.headers.get("content-range", "").partition(" ")
+                    span, _, size_text = spec.partition("/")
+                    first = span.split("-", 1)[0]
+                    if unit != "bytes" or not first.isdigit() or int(first) != have or not size_text.isdigit() \
+                            or (total is not None and int(size_text) != total):
+                        dest_path.unlink(missing_ok=True)
+                        total = validator = None
+                        raise requests.RequestException(f"unexpected Content-Range {spec!r}")
+                    total = int(size_text)
+                else:
+                    have = 0                   # full response: changed file or Range ignored
+                    total = int(response.headers.get("content-length", 0)) or None
+                    etag = response.headers.get("etag", "")
+                    validator = (etag if etag and not etag.startswith("W/")
+                                 else response.headers.get("last-modified"))
+                with open(dest_path, "ab" if have else "wb") as f:
+                    for chunk in response.iter_content(chunk_size=1 << 16):
+                        if chunk:
+                            f.write(chunk)
             size = dest_path.stat().st_size
             if total is None or size == total:
                 break
@@ -183,6 +207,7 @@ def generate_license_md(path: Path, feeds: list, provenance: Optional[Dict] = No
             countries[c_name][s_name][f_name] = []
             
         # Parse host for display
+        feed['source_redacted'] = metadata.redact_url(feed.get('source') or '')
         if 'source' in feed and feed['source']:
             try:
                 feed['source_host'] = urllib.parse.urlparse(feed['source']).hostname
@@ -251,6 +276,8 @@ def archive_transitous_config(base_url: str, output_dir: Path, verbose: bool = T
     transitous_scripts.zip, if the source directory has them.
     """
     response = requests.get(f"{base_url}config.yml", timeout=60, headers=HTTP_HEADERS)
+    if response.status_code >= 500:
+        response.raise_for_status()     # a server error is not "absent"
     if response.status_code == 200:
         (output_dir / "config.yml").write_bytes(response.content)
         if verbose:
@@ -259,6 +286,8 @@ def archive_transitous_config(base_url: str, output_dir: Path, verbose: bool = T
         print(f"ℹ No config.yml in source (HTTP {response.status_code})")
 
     response = requests.get(f"{base_url}scripts/", timeout=60, headers=HTTP_HEADERS)
+    if response.status_code >= 500:
+        response.raise_for_status()
     if response.status_code != 200:
         if verbose:
             print(f"ℹ No scripts/ folder in source (HTTP {response.status_code})")
@@ -430,6 +459,11 @@ def download_all_feeds(
         "variant_description": VARIANT_DESCRIPTIONS[variant],
         "license_source": license_origin,
         "archived_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        # "complete", or the filters of a partial test build; zenodo_upload.py
+        # refuses to send a partial build to production Zenodo
+        "scope": "complete" if not (country or shard_filter or limit) else
+                 "partial: " + ", ".join(f"{k}={v}" for k, v in
+                                         (("country", country), ("shard", shard_filter), ("limit", limit)) if v),
     }
 
     if verbose:
@@ -498,8 +532,11 @@ def download_all_feeds(
                     print(f"    • {f.get('name')}: {f['url']}")
         return len(all_feeds), 0
     
-    # Create output directory
+    # A fresh directory, so no file of an earlier build can end up in this version
     output_dir = Path(output_dir)
+    if output_dir.exists() and any(output_dir.iterdir()):
+        print(f"❌ Output directory {output_dir} is not empty; use a new one for each build.")
+        return 0, 0
     output_dir.mkdir(parents=True, exist_ok=True)
     
     # Keep the exact licence-list bytes used for attribution
@@ -536,7 +573,7 @@ def download_all_feeds(
     # Max workers set to 4 to avoid overwhelming the server/disk
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         futures = {
-            executor.submit(process_shard, shard, feeds, output_dir, verbose): shard 
+            executor.submit(process_shard, shard, feeds, output_dir, verbose): shard
             for shard, feeds in shards.items()
         }
         
@@ -557,7 +594,7 @@ def download_all_feeds(
 
     provenance["feeds_archived"] = success_count
     metadata.write_catalog(output_dir / "catalog.csv", downloaded_feeds_metadata)
-    generate_license_md(output_dir / "01_LICENSE.md", all_feeds, provenance=provenance)
+    generate_license_md(output_dir / "01_LICENSE.md", downloaded_feeds_metadata, provenance=provenance)
     metadata.write_all(output_dir, provenance)
     if verbose:
         print("✓ Wrote catalog.csv, 01_LICENSE.md, README, Data Package, Croissant, CITATION.cff, scripts, sha256sums.txt")

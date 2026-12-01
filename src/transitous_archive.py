@@ -20,8 +20,10 @@ Source and issues: https://github.com/e-kotov/transitous-gtfs-archive
 
 import argparse
 import csv
+import datetime
 import fnmatch
 import hashlib
+import http.client
 import io
 import json
 import sys
@@ -121,6 +123,18 @@ def pick_version(versions, date=None, version=None):
     return versions[-1]
 
 
+def iso_date(text):
+    """argparse type: a real calendar date written YYYY-MM-DD (string comparison relies on it)."""
+    try:
+        return datetime.date.fromisoformat(text).isoformat() if len(text) == 10 else _bad_date(text)
+    except ValueError:
+        return _bad_date(text)
+
+
+def _bad_date(text):
+    raise argparse.ArgumentTypeError(f"{text!r} is not a date written YYYY-MM-DD")
+
+
 def resolve(args):
     """Return (base_url, selected version dict)."""
     base = "https://sandbox.zenodo.org" if args.sandbox else (args.zenodo_url or ZENODO_URL)
@@ -128,7 +142,8 @@ def resolve(args):
     if not family:
         sys.exit("Give --record or --concept (the Zenodo record ID or the concept ID of all versions).")
     if args.record and not (args.date or args.version):
-        return base, {"record_id": str(args.record), "version": "?"}
+        meta = get_json(f"{base}/api/records/{args.record}").get("metadata", {})
+        return base, {"record_id": str(args.record), "version": meta.get("version") or f"record-{args.record}"}
     versions = list_versions(base, family)
     if not versions:
         sys.exit("No published versions found.")
@@ -165,8 +180,9 @@ def select(rows, args):
             continue
         if regions and row["region_code"] not in regions:
             continue
-        if args.feed and not any(
-                name == f or name.split(".")[0] == f or fnmatch.fnmatch(name, f) for f in args.feed):
+        stem = name[:-len(".gtfs.zip")] if name.endswith(".gtfs.zip") else \
+            name[:-len(".netex.zip")] if name.endswith(".netex.zip") else name
+        if args.feed and not any(name == f or stem == f or fnmatch.fnmatch(name, f) for f in args.feed):
             continue
         if args.search:
             hay = " ".join(row.get(k, "") for k in ("archive_filename", "feed_name", "publisher_name")).lower()
@@ -183,49 +199,50 @@ def select(rows, args):
 
 # ---------------------------------------------------------------- download
 
-def stream_range(url, group, out_dir):
+def stream_range(url, group, out_dir, done):
     """Stream one byte range to disk, cutting it into the feeds it contains.
 
     Feeds are written to a .part file, hashed on the fly and renamed only if
     the SHA-256 matches, so memory use stays small even for multi-GB feeds.
+    Names of verified feeds are added to `done`.
     """
-    failed = 0
     with _request(url, {"Range": f"bytes={group['start']}-{group['end']}"}) as r:
         if r.status != 206:
             raise RuntimeError(f"range request not honoured (HTTP {r.status})")
         pos = group["start"]
 
-        def skip(n):
+        def read(n):
             nonlocal pos
-            while n:
-                block = r.read(min(n, 1 << 20))
-                if not block:
-                    raise RuntimeError("connection closed early")
-                n -= len(block)
-                pos += len(block)
+            block = r.read(min(n, 1 << 20))
+            if not block:
+                raise RuntimeError("connection closed early")
+            pos += len(block)
+            return block
 
         for row in group["rows"]:       # sorted by offset, non-overlapping
-            skip(int(row["offset"]) - pos)
+            gap = int(row["offset"]) - pos
+            while gap:
+                gap -= len(read(gap))
             dest = out_dir / row["archive_filename"]
             part = dest.with_name(dest.name + ".part")
             h, left = hashlib.sha256(), int(row["length"])
-            with open(part, "wb") as f:
-                while left:
-                    block = r.read(min(left, 1 << 20))
-                    if not block:
-                        raise RuntimeError("connection closed early")
-                    f.write(block)
-                    h.update(block)
-                    left -= len(block)
-                    pos += len(block)
+            try:
+                with open(part, "wb") as f:
+                    while left:
+                        block = read(left)
+                        f.write(block)
+                        h.update(block)
+                        left -= len(block)
+            except BaseException:
+                part.unlink()
+                raise
             if h.hexdigest() != row["sha256"]:
                 part.unlink()
                 print(f"  FAILED checksum {row['archive_filename']}")
-                failed += 1
                 continue
             part.replace(dest)
+            done.add(row["archive_filename"])
             print(f"  ok {row['archive_filename']}")
-    return failed
 
 
 def _sha256(path):
@@ -236,37 +253,57 @@ def _sha256(path):
     return h.hexdigest()
 
 
-def download(base, record_id, rows, out_dir):
-    """Fetch selected feeds by byte range, grouped per shard; verify SHA-256."""
-    out_dir.mkdir(parents=True, exist_ok=True)
-    todo = []
-    for row in rows:
-        dest = out_dir / row["archive_filename"]
-        if dest.exists() and _sha256(dest) == row["sha256"]:
-            print(f"  ok (already here) {row['archive_filename']}")
-            continue
-        todo.append(row)
-    todo.sort(key=lambda r: (r["shard_file"], int(r["offset"])))
-    # Merge feeds that sit close together in the same shard into one request
+MAX_GROUP = 512 << 20   # merged requests stay below 512 MB (a single larger feed is fetched alone)
+
+
+def _groups(rows, merge=True):
+    """Merge feeds that sit close together in the same shard into one request."""
     groups = []
-    for row in todo:
+    for row in sorted(rows, key=lambda r: (r["shard_file"], int(r["offset"]))):
         start, end = int(row["offset"]), int(row["offset"]) + int(row["length"]) - 1
-        if groups and groups[-1]["shard"] == row["shard_file"] and start - groups[-1]["end"] <= MERGE_GAP \
-                and groups[-1]["end"] - groups[-1]["start"] < (512 << 20):
-            groups[-1]["end"] = max(groups[-1]["end"], end)
-            groups[-1]["rows"].append(row)
+        g = groups[-1] if groups else None
+        if merge and g and g["shard"] == row["shard_file"] and start - g["end"] <= MERGE_GAP \
+                and max(g["end"], end) - g["start"] < MAX_GROUP:
+            g["end"] = max(g["end"], end)
+            g["rows"].append(row)
         else:
             groups.append({"shard": row["shard_file"], "start": start, "end": end, "rows": [row]})
-    failed = 0
-    for g in groups:
-        size = g["end"] - g["start"] + 1
-        print(f"  fetching {len(g['rows'])} feed(s), {size / 1e6:.1f} MB from {g['shard']}")
-        try:
-            failed += stream_range(file_url(base, record_id, g["shard"]), g, out_dir)
-        except (OSError, RuntimeError, urllib.error.URLError) as e:
-            print(f"  FAILED {g['shard']} bytes {g['start']}-{g['end']}: {e}")
-            failed += len(g["rows"])
-    return failed
+    return groups
+
+
+def download(base, record_id, rows, out_dir):
+    """Fetch selected feeds by byte range, grouped per shard; verify SHA-256.
+
+    Returns the names of the feeds that are present and verified. Feeds of a
+    request that broke off are retried one by one.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    done, todo = set(), []
+    for row in rows:
+        dest = out_dir / row["archive_filename"]
+        if int(row["length"]) == 0 and row["sha256"] == hashlib.sha256(b"").hexdigest():
+            dest.write_bytes(b"")
+            done.add(row["archive_filename"])
+        elif dest.exists() and _sha256(dest) == row["sha256"]:
+            print(f"  ok (already here) {row['archive_filename']}")
+            done.add(row["archive_filename"])
+        else:
+            todo.append(row)
+    for attempt in range(2):
+        for g in _groups(todo, merge=attempt == 0):   # the retry fetches each feed on its own
+            print(f"  fetching {len(g['rows'])} feed(s), {(g['end'] - g['start'] + 1) / 1e6:.1f} MB from {g['shard']}")
+            try:
+                stream_range(file_url(base, record_id, g["shard"]), g, out_dir, done)
+            except (OSError, RuntimeError, urllib.error.URLError, http.client.HTTPException) as e:
+                print(f"  interrupted {g['shard']} bytes {g['start']}-{g['end']}: {e}")
+        todo = [r for r in todo if r["archive_filename"] not in done]
+        if not todo:
+            break
+        if attempt == 0:
+            print(f"  retrying {len(todo)} feed(s) one by one")
+    for r in todo:
+        print(f"  FAILED {r['archive_filename']}")
+    return done
 
 
 # ---------------------------------------------------------------- CLI
@@ -286,14 +323,17 @@ def main(argv=None):
         p.add_argument("--zenodo-url", help=argparse.SUPPRESS)
         if not selecting:
             return
-        p.add_argument("--date", help="use the latest snapshot on or before this date (YYYY-MM-DD)")
-        p.add_argument("--version", help="use this snapshot (its date, YYYY-MM-DD)")
+        p.add_argument("--date", type=iso_date, help="use the latest snapshot on or before this date (YYYY-MM-DD)")
+        p.add_argument("--version", type=iso_date, help="use this snapshot (its date, YYYY-MM-DD)")
         p.add_argument("--country", help="ISO country code(s), comma-separated, e.g. DE,AT")
         p.add_argument("--region", help="Transitous region code(s), e.g. au-nsw")
         p.add_argument("--feed", action="append", help="file name, name without extension, or glob; repeatable")
         p.add_argument("--search", help="text in file name, feed name or publisher")
         p.add_argument("--bbox", help="min_lon,min_lat,max_lon,max_lat: feeds whose stops overlap the box")
-        p.add_argument("--active-on", help="feeds with service on this date (YYYY-MM-DD)")
+        p.add_argument("--active-on", type=iso_date,
+                       help="feeds whose service period (first to last service date in calendar.txt and "
+                            "calendar_dates.txt) includes this date (YYYY-MM-DD); weekdays and holiday "
+                            "exceptions are not checked")
 
     common(sub.add_parser("versions", help="list snapshots"), selecting=False)
     common(sub.add_parser("list", help="list feeds matching the filters"))
@@ -326,13 +366,15 @@ def main(argv=None):
     if not filters and not args.all:
         sys.exit("No filter given; add --all to download every feed of this snapshot.")
     out = Path(args.out) / version["version"]
-    failed = download(base, version["record_id"], rows, out)
-    # Keep the catalog rows of what was downloaded, for provenance
+    done = download(base, version["record_id"], rows, out)
+    # Keep the catalog rows of what was downloaded and verified, for provenance
+    got = [r for r in rows if r["archive_filename"] in done]
     with open(out / "catalog_selection.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys()) if rows else ["archive_filename"])
         w.writeheader()
-        w.writerows(rows)
-    print(f"Done: {len(rows) - failed} feeds in {out}" + (f", {failed} FAILED" if failed else ""))
+        w.writerows(got)
+    failed = len(rows) - len(got)
+    print(f"Done: {len(got)} feeds in {out}" + (f", {failed} FAILED" if failed else ""))
     return 1 if failed else 0
 
 

@@ -56,7 +56,15 @@ CATALOG_FIELDS = [
     ("license_spdx", "string", "sc:Text", "SPDX licence identifier stated for the feed, if any.", {}),
     ("license_url", "string", "sc:URL", "Licence or terms URL stated for the feed, if any.", {}),
     ("publisher_name", "string", "sc:Text", "Feed publisher named in the licence list or feed_info.txt.", {}),
-    ("source_url", "string", "sc:URL", "URL Transitous downloads the feed from.", {}),
+    ("attribution_text", "string", "sc:Text",
+     "Attribution or use conditions the licence list states for the feed (e.g. required credit "
+     "lines, non-commercial terms), if any.", {}),
+    ("file_licenses", "string", "sc:Text",
+     "Licences that apply to single files inside the feed and differ from license_spdx, as "
+     "'file: SPDX' pairs separated by '; ' (e.g. 'shapes.txt: ODbL-1.0').", {}),
+    ("source_url", "string", "sc:URL",
+     "URL Transitous downloads the feed from. Values of access-key parameters (api_key, token, ...) "
+     "are replaced by REDACTED; license.json keeps them as Transitous published them.", {}),
     ("source_last_modified", "datetime", "sc:DateTime",
      "Last-Modified time of the file in the source directory listing (UTC, minute precision).", {}),
     ("in_license_list", "boolean", "sc:Boolean",
@@ -125,6 +133,23 @@ def iso_listing_time(value: Optional[str]) -> str:
         return ""
 
 
+_SECRET_PARAM = re.compile(
+    r"([?&](?:api[_-]?key|apikey|key|token|access[_-]?token|subscription-key|secret|password)=)[^&#\s]+", re.I)
+
+
+def redact_url(url: str) -> str:
+    """Hide access keys in a source URL (the archive is permanent and widely mirrored)."""
+    return _SECRET_PARAM.sub(r"\1REDACTED", url or "")
+
+
+def _file_licenses(feed: Dict) -> str:
+    fl = feed.get("file-licenses") or {}
+    if not isinstance(fl, dict):
+        return ""
+    return "; ".join(f"{name}: {(v or {}).get('spdx_license_identifier') or (v or {}).get('license_url') or '?'}"
+                     for name, v in sorted(fl.items()))
+
+
 def catalog_row(feed: Dict) -> Dict[str, str]:
     """Map archive.py feed metadata to catalog columns (all strings)."""
     publisher = feed.get("publisher") or {}
@@ -143,7 +168,9 @@ def catalog_row(feed: Dict) -> Dict[str, str]:
         "license_spdx": feed.get("spdx_license_identifier", "") or "",
         "license_url": feed.get("license_url", "") or "",
         "publisher_name": publisher.get("name", "") if isinstance(publisher, dict) else "",
-        "source_url": (feed.get("source", "") or "") if feed.get("in_license_list") else "",
+        "attribution_text": " ".join((feed.get("attribution_text") or "").split()),
+        "file_licenses": _file_licenses(feed),
+        "source_url": redact_url(feed.get("source", "")) if feed.get("in_license_list") else "",
         "source_last_modified": iso_listing_time(feed.get("source_last_modified")),
         "in_license_list": "true" if feed.get("in_license_list") else "false",
     }
@@ -237,6 +264,7 @@ def write_datapackage(directory: Path, prov: Dict, ids: Optional[Dict] = None) -
         "bytes": (directory / "catalog.csv").stat().st_size,
         "schema": {"fields": fields, "primaryKey": ["archive_filename"],
                    "missingValues": [""]},
+        "licenses": [{"name": METADATA_LICENSE, "path": "https://creativecommons.org/publicdomain/zero/1.0/"}],
     }]
     for shard in shards:
         resources.append({
@@ -247,6 +275,8 @@ def write_datapackage(directory: Path, prov: Dict, ids: Optional[Dict] = None) -
             "description": "Uncompressed ZIP of the original feed files listed in catalog.csv with this shard_file.",
             "hash": "sha256:" + sha256_file(directory / shard),
             "bytes": (directory / shard).stat().st_size,
+            "licenses": [{"name": "various", "path": "01_LICENSE.md",
+                          "title": "Each feed keeps the licence its publisher stated; some state none"}],
         })
     for extra, mediatype in (("license.json", "application/json"), ("config.yml", "application/yaml"),
                              ("transitous_scripts.zip", "application/zip")):
@@ -262,7 +292,12 @@ def write_datapackage(directory: Path, prov: Dict, ids: Optional[Dict] = None) -
     variant = prov["variant"]
     sources = [{"title": f"Transitous {VARIANT_TITLES[variant]}", "path": prov["source_url"]}]
     if prov.get("license_source"):
-        sources.append({"title": "Transitous licence list", "path": prov["license_source"]})
+        # license_source may be "URL (Last-Modified ...)"; path takes the URL only
+        lic_url = prov["license_source"].split(" ", 1)[0]
+        source = {"title": f"Transitous licence list: {prov['license_source']}"}
+        if lic_url.startswith(("http://", "https://")):
+            source["path"] = lic_url
+        sources.append(source)
     contributors = [
         {"title": "Transitous contributors", "path": "https://transitous.org", "roles": ["creator"]},
         {"title": "Egor Kotov", "path": f"https://orcid.org/{CURATOR['orcid']}",
@@ -282,12 +317,13 @@ def write_datapackage(directory: Path, prov: Dict, ids: Optional[Dict] = None) -
         "keywords": ["public transport", "GTFS", "NeTEx", "timetables", "transit", "Transitous", "archive"],
         "contributors": contributors,
         "sources": sources,
+        # Mixed rights: no single licence covers the package. The feeds keep their
+        # publishers' licences; catalog and metadata are CC0 (set on the catalog
+        # resource); the download scripts are MIT (stated in each script).
         "licenses": [
-            {"name": "various", "title": "Feeds: licence stated by each provider (catalog.csv, license.json)",
-             "path": "01_LICENSE.md"},
-            {"name": METADATA_LICENSE, "path": "https://creativecommons.org/publicdomain/zero/1.0/",
-             "title": "Catalog, documentation and metadata files"},
-            {"name": SCRIPT_LICENSE, "path": "https://opensource.org/licenses/MIT", "title": "Download scripts"},
+            {"name": "various", "path": "01_LICENSE.md",
+             "title": "Mixed: feeds under their publishers' licences (some state none); catalog and "
+                      "metadata CC0-1.0; download scripts MIT"},
         ],
         "transitous_snapshot": prov,
         "resources": resources,
@@ -362,11 +398,12 @@ def write_croissant(directory: Path, prov: Dict, ids: Optional[Dict] = None) -> 
         "version": ".".join(str(int(x)) for x in prov["snapshot_date"].split("-")),
         "datePublished": ids.get("publication_date") or prov["archived_at"][:10],
         "temporalCoverage": prov["snapshot_date"],
-        "license": [
-            "https://creativecommons.org/publicdomain/zero/1.0/",
-            "https://opensource.org/licenses/MIT",
-        ],
-        "conditionsOfAccess": "Feeds keep the licence stated by each provider; see catalog.csv and license.json.",
+        # Mixed rights, so the licence is the per-feed attribution file, not CC0 or MIT
+        "license": _file_url(ids, "01_LICENSE.md") if ids.get("record_url") else f"{REPO_URL}#licences",
+        "conditionsOfAccess": ("Mixed rights. Each feed keeps the licence its publisher stated (catalog.csv "
+                               "columns license_spdx, license_url, attribution_text, file_licenses; "
+                               "01_LICENSE.md); some feeds state none. Catalog and metadata: CC0-1.0. "
+                               "Download scripts: MIT."),
         "inLanguage": "en",
         "keywords": ["public transport", "GTFS", "NeTEx", "timetables", "transit", "Transitous", "archive"],
         "creator": {"@type": "sc:Organization", "name": "Transitous contributors", "url": "https://transitous.org"},
@@ -424,13 +461,12 @@ def write_citation(directory: Path, prov: Dict, ids: Optional[Dict] = None) -> N
         f'    orcid: "https://orcid.org/{CURATOR["orcid"]}"',
         f'    affiliation: "{CURATOR["affiliation"]}"',
         f'version: "{prov["snapshot_date"]}"',
-        f'license: "{METADATA_LICENSE}"',
         "abstract: >-",
         f"  {s['feeds']} public transport timetable feeds ({s['gtfs']} GTFS, {s['netex']} NeTEx) from",
         f"  {s['countries']} countries as served by Transitous on {prov['snapshot_date']}"
         f" ({VARIANT_TITLES[prov['variant']]}). Feeds are stored unchanged; catalog.csv gives",
         "  each feed's byte range, checksum, licence and service period. Feeds keep their providers'",
-        "  licences; catalog and documentation CC0-1.0; scripts MIT.",
+        "  licences (01_LICENSE.md; some state none); catalog and documentation CC0-1.0; scripts MIT.",
         "keywords:",
         *[f'  - "{k}"' for k in ("public transport", "GTFS", "NeTEx", "timetables", "Transitous", "archive")],
         f'repository-code: "{REPO_URL}"',
@@ -440,6 +476,8 @@ def write_citation(directory: Path, prov: Dict, ids: Optional[Dict] = None) -> N
             f'doi: "{ids["doi"]}"',
             f'url: "{ids["record_url"]}"',
             f'date-released: "{ids.get("publication_date") or prov["archived_at"][:10]}"',
+            # Mixed rights: the per-feed licence file, not one SPDX licence
+            f'license-url: "{_file_url(ids, "01_LICENSE.md")}"',
             "identifiers:",
             "  - type: doi",
             f'    value: "{ids["concept_doi"]}"',

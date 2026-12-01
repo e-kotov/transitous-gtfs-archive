@@ -5,18 +5,12 @@ SPDX-License-Identifier: CC0-1.0
 
 # Sources
 
-Transitous uses data from public sources in the GTFS file format.
-
-{%- if p.variant == "raw" %}
+Licence and attribution for each feed in this snapshot, rendered from the Transitous licence list (`license.json`). The same information is in `catalog.csv` (columns `license_spdx`, `license_url`, `attribution_text`, `file_licenses`). Where a publisher states a licence or attribution text, it applies to that feed; where none is stated, check the publisher's terms before reuse.
+{% if p.variant == "raw" %}
 The feeds in this snapshot are the files as Transitous downloaded them from their sources, before Transitous processing.
 {%- else %}
-We process the data to make sure it is syntactically and (mostly) semantically correct, and make the resulting GTFS files available for use again.
-
-If necessary, we remove parts of the data from a source if it overlaps with a better source.
-Therefore the processed version does not necessarily cover the same area as the original. Only use it in combination with the other files for the region.
+The feeds in this snapshot were processed by Transitous to make them syntactically and (mostly) semantically correct. Transitous removes parts of a source that overlap with a better source, so a processed file does not necessarily cover the same area as the original. Use it together with the other files of the region.
 {%- endif %}
-
-Data from [OpenStreetMap](http://www.openstreetmap.org/copyright) is used directly and indirectly for street routing, geocoding, map tiles and stops and lines metadata.
 
 ---
 
@@ -37,7 +31,7 @@ Data from [OpenStreetMap](http://www.openstreetmap.org/copyright) is used direct
 #### {{ feed_group.name }}
 
       {%- for feed in feed_group.feeds %}
-Data from [{{ feed.source_host }}]({{ feed.source }}) is used
+Data from [{{ feed.source_host }}]({{ feed.source_redacted }}) is used
 {%- if feed.license_url or feed.spdx_license_identifier %}
  under
   {%- if feed.license_url %}
@@ -56,16 +50,32 @@ Data from [{{ feed.source_host }}]({{ feed.source }}) is used
 It is published by [{{ feed.publisher.name }}]({{ feed.publisher.url }}).
 {%- endif %}
 
-{%- if feed.attributions %}
+{%- set named = feed.attributions|selectattr("name")|list if feed.attributions else [] %}
+{%- if named %}
 It contains information under copyright of
-  {%- for attribution in feed.attributions %}
-    {%- if attribution.url and attribution.name %}
+  {%- for attribution in named %}
+    {%- if attribution.url %}
  [{{ attribution.name }}]({{ attribution.url }}){{ "," if not loop.last else "." }}
+    {%- else %}
+ {{ attribution.name }}{{ "," if not loop.last else "." }}
     {%- endif %}
   {%- endfor %}
 {%- endif %}
 
-- [Original File]({{ feed.source }})
+{%- if feed.attribution_text %}
+
+Attribution and conditions stated for this feed: {{ feed.attribution_text|trim }}
+{%- endif %}
+
+{%- if feed["file-licenses"] %}
+
+Some files inside the feed have their own licence:
+  {%- for name, lic in feed["file-licenses"]|dictsort %}
+ `{{ name }}`: {{ lic.spdx_license_identifier or lic.license_url or "?" }}{{ "," if not loop.last else "." }}
+  {%- endfor %}
+{%- endif %}
+
+- [Original File]({{ feed.source_redacted }})
 - Archived as `{{ feed.filename }}`
       {%- endfor %}
     {%- endfor %}

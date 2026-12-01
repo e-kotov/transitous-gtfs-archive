@@ -12,18 +12,23 @@ $RECORD_ID = ""        # filled in at upload
 $ZENODO_URL = "https://zenodo.org"
 if (-not $RecordId) { $RecordId = $RECORD_ID }
 if (-not $RecordId) { Write-Output "Usage: download_all.ps1 -RecordId ID [-Target DIR]"; exit 2 }
-$ProgressPreference = "SilentlyContinue"   # the progress bar slows Invoke-WebRequest a lot
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 New-Item -ItemType Directory -Force -Path $Target | Out-Null
 Set-Location $Target
+$Here = (Get-Location).ProviderPath
 
 function Get-RecordFile([string]$Name) {
+  # WebClient streams to disk, so shards larger than 2 GB work in PowerShell 5.1 too
   $url = "$ZENODO_URL/api/records/$RecordId/files/$Name/content"
+  $part = Join-Path $Here "$Name.part"
   for ($i = 1; $i -le 5; $i++) {
+    $wc = New-Object System.Net.WebClient
+    $wc.Headers.Add("User-Agent", "transitous-archive-download_all.ps1")
     try {
-      Invoke-WebRequest -Uri $url -OutFile "$Name.part" -UseBasicParsing -UserAgent "transitous-archive-download_all.ps1" -ErrorAction Stop
-      Move-Item -Force "$Name.part" $Name
+      $wc.DownloadFile($url, $part)
+      Move-Item -Force -LiteralPath $part (Join-Path $Here $Name)
       return $true
-    } catch { Start-Sleep -Seconds (10 * $i) }
+    } catch { Start-Sleep -Seconds (10 * $i) } finally { $wc.Dispose() }
   }
   return $false
 }

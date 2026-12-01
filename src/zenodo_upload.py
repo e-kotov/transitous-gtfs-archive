@@ -18,8 +18,11 @@ import argparse
 import copy
 import hashlib
 import html
+import json
 import os
+import signal
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Optional
@@ -41,11 +44,28 @@ class Zenodo:
         self.s.headers.update({"Authorization": f"Bearer {token}",
                                "Accept": "application/vnd.inveniordm.v1+json"})
 
-    def _call(self, method: str, path: str, **kw) -> Dict:
-        r = self.s.request(method, f"{self.base}/api{path}", timeout=kw.pop("timeout", 120), **kw)
-        if r.status_code >= 400:
-            raise RuntimeError(f"{method} {path}: HTTP {r.status_code}: {r.text[:500]}")
-        return r.json() if r.content else {}
+    def _call(self, method: str, path: str, retries: int = 5, **kw) -> Dict:
+        """One API call. GET, PUT and DELETE are retried on 429, 5xx and network
+        errors; POST is not, because a lost response could create a second draft."""
+        timeout = kw.pop("timeout", 120)
+        if method != "GET" and method != "PUT" and method != "DELETE":
+            retries = 1
+        for attempt in range(retries):
+            try:
+                r = self.s.request(method, f"{self.base}/api{path}", timeout=timeout, **kw)
+            except requests.RequestException as e:
+                if attempt == retries - 1:
+                    raise RuntimeError(f"{method} {path}: {e}")
+            else:
+                if r.status_code < 400:
+                    return r.json() if r.content else {}
+                if r.status_code not in (429, 500, 502, 503, 504) or attempt == retries - 1:
+                    raise RuntimeError(f"{method} {path}: HTTP {r.status_code}: {r.text[:500]}")
+            time.sleep(min(15 * 2 ** attempt, 300))
+        raise AssertionError("unreachable")
+
+    def latest(self, concept_id: str) -> Dict:
+        return self._call("GET", f"/records/{concept_id}/versions/latest")
 
     def new_record(self) -> Dict:
         return self._call("POST", "/records", json={
@@ -56,26 +76,44 @@ class Zenodo:
         })
 
     def new_version(self, concept_id: str) -> Dict:
-        latest = self._call("GET", f"/records/{concept_id}/versions/latest")
+        latest = self.latest(concept_id)
         try:
             return self._call("POST", f"/records/{latest['id']}/versions")
         except RuntimeError as e:
-            raise RuntimeError(f"{e}\nIs a previous version still an unpublished draft? Publish or "
-                               "discard it on Zenodo first; versions must be created one at a time.")
+            raise RuntimeError(f"{e}\nIs a previous version still an unpublished draft? Publish it on "
+                               "Zenodo, or discard it with --discard-draft RECORD_ID; versions must be "
+                               "created one at a time.")
 
     def versions(self, concept_id: str) -> list:
-        """Version strings of all published versions of the record."""
-        latest = self._call("GET", f"/records/{concept_id}/versions/latest")
-        out, page = [], 1
+        """Version strings of all published versions of the record.
+
+        The version list comes from the search index, which can lag a fresh
+        publication; the latest record is read directly and always included.
+        """
+        latest = self.latest(concept_id)
+        out, page = [latest["metadata"].get("version", "")], 1
         while True:
             res = self._call("GET", f"/records/{latest['id']}/versions", params={"size": 100, "page": page})
             out += [h["metadata"].get("version", "") for h in res["hits"]["hits"]]
-            if len(out) >= res["hits"]["total"] or not res["hits"]["hits"]:
+            if len(out) - 1 >= res["hits"]["total"] or not res["hits"]["hits"]:
                 return out
             page += 1
 
     def discard(self, rid: str) -> None:
-        self.s.delete(f"{self.base}/api/records/{rid}/draft", timeout=120)
+        """Delete an unpublished draft; report, never raise, so the original error stays visible."""
+        try:
+            self._call("DELETE", f"/records/{rid}/draft")
+            print(f"Discarded draft {rid}")
+        except RuntimeError as e:
+            print(f"Could not discard draft {rid} ({e}). Discard it on Zenodo or run "
+                  f"zenodo_upload --discard-draft {rid} before the next upload.")
+
+    def is_published(self, rid: str) -> bool:
+        try:
+            self._call("GET", f"/records/{rid}", retries=3)
+            return True
+        except RuntimeError:
+            return False
 
     def reserve_doi(self, rid: str) -> Dict:
         return self._call("POST", f"/records/{rid}/draft/pids/doi")
@@ -83,9 +121,17 @@ class Zenodo:
     def upload(self, rid: str, path: Path) -> None:
         key = path.name
         self._call("POST", f"/records/{rid}/draft/files", json=[{"key": key}])
-        with open(path, "rb") as f:
-            self._call("PUT", f"/records/{rid}/draft/files/{key}/content", data=f,
-                       headers={"Content-Type": "application/octet-stream"}, timeout=6 * 3600)
+        for attempt in range(3):      # the file is reopened, so a retry sends it whole again
+            try:
+                with open(path, "rb") as f:
+                    self._call("PUT", f"/records/{rid}/draft/files/{key}/content", data=f, retries=1,
+                               headers={"Content-Type": "application/octet-stream"}, timeout=6 * 3600)
+                break
+            except RuntimeError as e:
+                if attempt == 2:
+                    raise
+                print(f"  {key}: upload attempt {attempt + 1} failed ({e}); retrying")
+                time.sleep(60 * (attempt + 1))
         done = self._call("POST", f"/records/{rid}/draft/files/{key}/commit")
         local = "md5:" + md5_file(path)
         if done.get("checksum") != local:
@@ -112,7 +158,8 @@ def md5_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def build_metadata(prov: Dict, summary: Dict, companion_doi: Optional[str] = None) -> Dict:
+def build_metadata(prov: Dict, summary: Dict, companion_doi: Optional[str] = None,
+                   publication_date: Optional[str] = None) -> Dict:
     """Record metadata from zenodo_metadata.yaml plus this version's provenance."""
     cfg = yaml.safe_load(METADATA_FILE.read_text(encoding="utf-8"))
     variant = cfg["variants"][prov["variant"]]
@@ -129,7 +176,7 @@ def build_metadata(prov: Dict, summary: Dict, companion_doi: Optional[str] = Non
             ("resource_type", "publisher", "languages", "creators", "contributors", "rights", "subjects")}
     meta.update({
         "title": cfg["title"].format(variant_title=variant["title"], version=version),
-        "publication_date": today(),
+        "publication_date": publication_date or today(),
         "version": version,
         "description": variant["intro"] + cfg["description"] + this_version,
         "additional_descriptions": [{"description": cfg["method"], "type": {"id": "methods"}}],
@@ -149,6 +196,10 @@ def build_metadata(prov: Dict, summary: Dict, companion_doi: Optional[str] = Non
     if companion_doi:
         related.append({"identifier": companion_doi, "scheme": "doi",
                         "relation_type": {"id": "isvariantformof"}, "resource_type": {"id": "dataset"}})
+    if summary["bbox"]:
+        w, so, e, n = summary["bbox"]
+        meta["locations"]["features"][0]["geometry"] = {
+            "type": "Polygon", "coordinates": [[[w, so], [e, so], [e, n], [w, n], [w, so]]]}
     meta["related_identifiers"] = related
     return meta
 
@@ -161,10 +212,21 @@ def upload_directory(directory: Path, base: str, token: str, concept_id: Optiona
     zen = Zenodo(base, token)
 
     # Irreversible mistakes are refused here rather than noticed later
+    if prov.get("scope", "complete") != "complete" and base == PRODUCTION:
+        raise RuntimeError(f"This is a partial test build ({prov['scope']}); only complete builds go to "
+                           "production Zenodo. Use the sandbox for tests.")
+    files = upload_files(directory)
     if not concept_id and not new_record:
         raise RuntimeError("No concept ID for this variant. Pass --new-record only to start a new record.")
     if concept_id and new_record:
         raise RuntimeError("--new-record given together with a concept ID.")
+    if concept_id:
+        cfg = yaml.safe_load(METADATA_FILE.read_text(encoding="utf-8"))
+        expected = cfg["title"].split("{", 1)[0] + cfg["variants"][prov["variant"]]["title"] + " ("
+        title = zen.latest(concept_id)["metadata"].get("title", "")
+        if not title.startswith(expected):
+            raise RuntimeError(f"Concept {concept_id} holds '{title}', not {prov['variant']} feeds; "
+                               "check ZENODO_CONCEPT_ID_PROCESSED / _RAW.")
     if concept_id and not allow_older:
         existing = zen.versions(concept_id)
         newest = max(existing) if existing else ""
@@ -174,15 +236,49 @@ def upload_directory(directory: Path, base: str, token: str, concept_id: Optiona
 
     draft = zen.new_version(concept_id) if concept_id else zen.new_record()
     rid = str(draft["id"])
+    print(f"::notice::Zenodo draft {rid} created" if os.environ.get("GITHUB_ACTIONS") else f"Draft {rid} created")
+
+    def on_term(signum, frame):   # a cancelled or timed-out Actions job gets SIGTERM
+        raise KeyboardInterrupt(f"signal {signum}")
+    old_handler = signal.signal(signal.SIGTERM, on_term)
     try:
-        return _fill_draft(zen, directory, prov, draft, rid, base, concept_id, publish, companion_doi)
+        return _fill_draft(zen, directory, prov, draft, rid, base, concept_id, publish, companion_doi, files)
     except BaseException:
+        if publish and zen.is_published(rid):
+            print(f"Publishing reported an error, but record {rid} is published; keeping it.")
+            raise
         print(f"Upload failed; discarding draft {rid} so it does not block the next run")
         zen.discard(rid)
         raise
+    finally:
+        signal.signal(signal.SIGTERM, old_handler)
 
 
-def _fill_draft(zen, directory, prov, draft, rid, base, concept_id, publish, companion_doi) -> Dict:
+def upload_files(directory: Path) -> list:
+    """The files of the version: everything in sha256sums.txt, plus that file.
+
+    Any other file in the directory (a stale shard from an earlier build, a
+    leftover from the other variant) stops the upload.
+    """
+    listed = set()
+    for line in (directory / "sha256sums.txt").read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            listed.add(line.split(None, 1)[1].strip())
+    listed.add("sha256sums.txt")
+    present = {p.name for p in directory.iterdir() if p.is_file() and not p.name.startswith(".")}
+    shards = {r["shard_file"] for r in metadata.read_catalog(directory / "catalog.csv")}
+    allowed = set(metadata.FILE_DESCRIPTIONS) | {"sha256sums.txt"} | shards
+    unexpected = (present - listed) | (present - allowed)
+    missing = (listed - present) | {s for s in shards if s not in present}
+    if unexpected or missing:
+        raise RuntimeError(f"File set does not match the build: unexpected {sorted(unexpected)}, "
+                           f"missing {sorted(missing)}. Build into a fresh directory.")
+    if len(present) > 100:
+        raise RuntimeError(f"{len(present)} files; Zenodo allows 100 per record")
+    return sorted(directory / n for n in present)
+
+
+def _fill_draft(zen, directory, prov, draft, rid, base, concept_id, publish, companion_doi, files) -> Dict:
     print(f"Draft {rid} ({'new version of ' + concept_id if concept_id else 'new record'})")
     draft = zen.reserve_doi(rid)
     doi = draft["pids"]["doi"]["identifier"]
@@ -190,15 +286,14 @@ def _fill_draft(zen, directory, prov, draft, rid, base, concept_id, publish, com
     print(f"Reserved DOI {doi}; concept {ids['concept_id']}")
 
     metadata.stamp(directory, ids)
-    files = sorted(p for p in directory.iterdir() if p.is_file() and not p.name.startswith("."))
-    if len(files) > 100:
-        raise RuntimeError(f"{len(files)} files; Zenodo allows 100 per record")
+    if sorted(upload_files(directory)) != files:
+        raise RuntimeError("Stamping changed the file set")
     for path in files:
         print(f"Uploading {path.name} ({path.stat().st_size / 1e6:.1f} MB)")
         zen.upload(rid, path)
 
     summary = metadata._summary(prov, metadata.read_catalog(directory / "catalog.csv"))
-    zen.set_metadata(rid, draft, build_metadata(prov, summary, companion_doi))
+    zen.set_metadata(rid, draft, build_metadata(prov, summary, companion_doi, ids["publication_date"]))
     print("Metadata set")
     result = {"record_id": rid, "concept_id": ids["concept_id"], "doi": doi, "published": False}
     if publish:
@@ -214,7 +309,9 @@ def main():
     from dotenv import load_dotenv
     load_dotenv()
     ap = argparse.ArgumentParser(description="Upload one archive version to Zenodo")
-    ap.add_argument("directory", type=Path)
+    ap.add_argument("directory", type=Path, nargs="?")
+    ap.add_argument("--discard-draft", metavar="RECORD_ID",
+                    help="only discard this unpublished draft (recovery after an interrupted upload)")
     ap.add_argument("--concept-id", help="concept ID of the variant's record (default: ZENODO_CONCEPT_ID_<VARIANT>)")
     ap.add_argument("--sandbox", action="store_true",
                     default=os.environ.get("ZENODO_SANDBOX", "").lower() == "true")
@@ -222,22 +319,34 @@ def main():
     ap.add_argument("--new-record", action="store_true",
                     help="start a new record (only for the first version of a variant)")
     ap.add_argument("--allow-older", action="store_true", help=argparse.SUPPRESS)  # tests only
+    ap.add_argument("--result-json", type=Path, help="write record ID, concept ID and DOI to this file")
     args = ap.parse_args()
 
     token = os.environ.get("ZENODO_TOKEN")
     if not token:
         sys.exit("Set ZENODO_TOKEN.")
+    base = SANDBOX if args.sandbox else PRODUCTION
+    if args.discard_draft:
+        zen = Zenodo(base, token)
+        if zen.is_published(args.discard_draft):
+            sys.exit(f"Record {args.discard_draft} is published; only unpublished drafts are discarded.")
+        zen.discard(args.discard_draft)
+        return
+    if not args.directory:
+        ap.error("directory is required")
     variant = metadata.read_provenance(args.directory)["variant"].upper()
     # One record per feed variant, never shared
     concept = args.concept_id or os.environ.get(f"ZENODO_CONCEPT_ID_{variant}")
     other = "RAW" if variant == "PROCESSED" else "PROCESSED"
     companion = os.environ.get(f"ZENODO_CONCEPT_DOI_{other}")
     try:
-        result = upload_directory(args.directory, SANDBOX if args.sandbox else PRODUCTION, token,
+        result = upload_directory(args.directory, base, token,
                                   concept, args.publish, companion, args.new_record, args.allow_older)
     except Exception as e:
         sys.exit(f"Upload failed: {e}")
     print(result)
+    if args.result_json:
+        args.result_json.write_text(json.dumps(result) + "\n", encoding="utf-8")
     if not concept:
         print(f"New record: set ZENODO_CONCEPT_ID_{variant}={result['concept_id']} for later versions.")
 

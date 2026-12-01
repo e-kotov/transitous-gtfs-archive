@@ -113,14 +113,12 @@ def test_select_filters():
     assert names(_args(active_on="2026-03-15")) == ["de_DELFI.gtfs.zip"]
 
 
-def test_download_resumes_after_broken_connection(tmp_path):
-    """A server that drops the first transfer halfway: the file must still complete."""
+def _flaky_server(versions, calls):
+    """HTTP server whose first transfer breaks off halfway. `versions` lists the
+    file served on each request (a change between requests simulates an update
+    on the server); ETag and If-Range behave as in nginx."""
     import http.server
     import threading
-    from src.archive import download_file
-
-    payload = bytes(range(256)) * 4096          # 1 MiB
-    calls = []
 
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -129,7 +127,11 @@ def test_download_resumes_after_broken_connection(tmp_path):
             pass
 
         def do_GET(self):
+            payload = versions[min(len(calls), len(versions) - 1)]
+            etag = '"%s"' % hashlib.sha256(payload).hexdigest()[:16]
             rng = self.headers.get("Range")
+            if rng and self.headers.get("If-Range") not in (None, etag):
+                rng = None                          # changed file: send it whole
             start = int(rng.split("=")[1].split("-")[0]) if rng else 0
             calls.append(start)
             body = payload[start:]
@@ -137,6 +139,7 @@ def test_download_resumes_after_broken_connection(tmp_path):
             if rng:
                 self.send_header("Content-Range", f"bytes {start}-{len(payload) - 1}/{len(payload)}")
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("ETag", etag)
             self.end_headers()
             if len(calls) == 1:                     # first transfer: stop halfway
                 self.wfile.write(body[: len(body) // 2])
@@ -147,13 +150,113 @@ def test_download_resumes_after_broken_connection(tmp_path):
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def test_download_resumes_after_broken_connection(tmp_path):
+    """A server that drops the first transfer halfway: the file must still complete."""
+    import src.archive as archive
+    payload = bytes(range(256)) * 4096          # 1 MiB
+    calls = []
+    server = _flaky_server([payload], calls)
     try:
-        import src.archive as archive
         archive.RETRY_DELAY = 0
         dest = tmp_path / "x.gtfs.zip"
-        digest = download_file(f"http://127.0.0.1:{server.server_port}/x", dest)
+        digest = archive.download_file(f"http://127.0.0.1:{server.server_port}/x", dest)
     finally:
         server.shutdown()
     assert dest.read_bytes() == payload
     assert digest == hashlib.sha256(payload).hexdigest()
     assert calls[0] == 0 and calls[1] > 0        # second request resumed, did not restart
+
+
+def test_download_restarts_when_file_changed_during_resume(tmp_path):
+    """Same length, new content after the break: never join old start to new end."""
+    import src.archive as archive
+    old = bytes(range(256)) * 4096
+    new = bytes(reversed(range(256))) * 4096
+    calls = []
+    server = _flaky_server([old, new], calls)
+    try:
+        archive.RETRY_DELAY = 0
+        dest = tmp_path / "x.gtfs.zip"
+        digest = archive.download_file(f"http://127.0.0.1:{server.server_port}/x", dest)
+    finally:
+        server.shutdown()
+    assert dest.read_bytes() == new
+    assert digest == hashlib.sha256(new).hexdigest()
+    assert calls == [0, 0]                       # If-Range failed, so the second request was whole
+
+
+def test_dates_must_be_iso():
+    assert client.iso_date("2026-01-15") == "2026-01-15"
+    for bad in ("2026-1-15", "2026-02-30", "15.01.2026", "2026-01-15T00:00"):
+        with pytest.raises(argparse.ArgumentTypeError):
+            client.iso_date(bad)
+
+
+def test_feed_name_with_dots():
+    rows = [dict(ROWS[0], archive_filename="es_Ferry-Fred.Olsen.gtfs.zip")]
+    assert len(client.select(rows, _args(feed=["es_Ferry-Fred.Olsen"]))) == 1
+
+
+def test_merged_requests_stay_bounded():
+    mb = 1 << 20
+    rows = [{"shard_file": "s.zip", "offset": "0", "length": str(500 * mb)},
+            {"shard_file": "s.zip", "offset": str(500 * mb), "length": str(2048 * mb)},
+            {"shard_file": "s.zip", "offset": str(2548 * mb), "length": "10"}]
+    groups = client._groups(rows)
+    assert [len(g["rows"]) for g in groups] == [1, 1, 1]
+    assert all(g["end"] - g["start"] < client.MAX_GROUP or len(g["rows"]) == 1 for g in groups)
+    small = [{"shard_file": "s.zip", "offset": str(i * 100), "length": "100"} for i in range(5)]
+    assert len(client._groups(small)) == 1 and len(client._groups(small, merge=False)) == 5
+
+
+def _built_version(tmp_path, scope="complete"):
+    """A tiny but complete version directory, as archive.py writes it."""
+    from src import metadata
+    d = tmp_path / "v"
+    d.mkdir(parents=True)
+    feed = tmp_path / "md_x.gtfs.zip"
+    _gtfs(feed, [(47.0, 28.8)])
+    with zipfile.ZipFile(d / "feeds_mno.zip", "w", zipfile.ZIP_STORED) as zf:
+        zf.write(feed, "md_x.gtfs.zip")
+    meta = {"archive_filename": "md_x.gtfs.zip", "shard_file": "feeds_mno.zip", "in_license_list": True,
+            "checksum": hashlib.sha256(feed.read_bytes()).hexdigest(), "parse_status": "ok",
+            "source": "https://example.org/feed.zip?api_key=SECRET123&x=1"}
+    from src.archive import locate_members
+    locate_members(d / "feeds_mno.zip", {"md_x.gtfs.zip": meta})
+    metadata.write_catalog(d / "catalog.csv", [meta])
+    (d / "license.json").write_text("[]")
+    (d / "01_LICENSE.md").write_text("x")
+    prov = {"snapshot_date": "2026-11-30", "source_url": "https://example.org/", "variant": "raw",
+            "variant_description": "Raw.", "license_source": "https://example.org/license.json (Last-Modified x)",
+            "license_sha256": "0" * 64, "archived_at": "2026-12-01T00:00:00+00:00", "scope": scope,
+            "feeds_archived": 1}
+    metadata.write_all(d, prov)
+    return d
+
+
+def test_upload_refuses_partial_builds_and_stray_files(tmp_path):
+    from src import zenodo_upload as zu
+    d = _built_version(tmp_path, scope="partial: country=MD")
+    with pytest.raises(RuntimeError, match="partial test build"):
+        zu.upload_directory(d, zu.PRODUCTION, "token", None, new_record=True)
+    d2 = _built_version(tmp_path / "b")
+    assert {p.name for p in zu.upload_files(d2)} >= {"catalog.csv", "feeds_mno.zip", "sha256sums.txt"}
+    (d2 / "feeds_abc.zip").write_bytes(b"stale shard from an earlier build")
+    with pytest.raises(RuntimeError, match="unexpected"):
+        zu.upload_files(d2)
+
+
+def test_catalog_redacts_keys_and_keeps_attribution(tmp_path):
+    from src import metadata
+    d = _built_version(tmp_path)
+    row = metadata.read_catalog(d / "catalog.csv")[0]
+    assert "SECRET123" not in row["source_url"] and "api_key=REDACTED&x=1" in row["source_url"]
+    assert "attribution_text" in row and "file_licenses" in row
+    import json
+    dp = json.loads((d / "datapackage.json").read_text())
+    assert [l["name"] for l in dp["licenses"]] == ["various"]
+    assert dp["sources"][1]["path"] == "https://example.org/license.json"
+    assert "license:" not in (d / "CITATION.cff").read_text()

@@ -60,13 +60,23 @@ on:
         default: false
         type: boolean
 
-# Never run two archive jobs at once: Zenodo versions must be created in order
+# Never run two archive jobs at once: Zenodo versions must be created in order.
+# GitHub keeps only one waiting run per group (a third dispatch replaces the
+# waiting one), so start backfill runs one after another.
 concurrency:
   group: transitous-archive
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   archive:
+    # The monthly schedule stays off until the repository variable
+    # ENABLE_SCHEDULE is "true" (set it after the backfill is published).
+    if: github.event_name != 'schedule' || vars.ENABLE_SCHEDULE == 'true'
+    permissions:
+      contents: write   # only for the version log commit at the end
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 360  # 6 hours max
     strategy:
@@ -160,10 +170,7 @@ jobs:
       - name: Validate Metadata
         working-directory: ./output/feeds
         run: |
-          uvx --quiet frictionless validate --resource-name catalog datapackage.json
-          uvx --quiet --from mlcroissant mlcroissant validate --jsonld croissant.json
-          uvx --quiet --from mlcroissant mlcroissant load --jsonld croissant.json --record_set catalog --num_records 100000 > /dev/null
-          uvx --quiet cffconvert --validate -i CITATION.cff
+          sh ../../tests/validate_metadata.sh
 
       - name: Keep Metadata for Inspection
         if: always()
@@ -190,4 +197,35 @@ jobs:
           set -- ./output/feeds
           if [ "$PUBLISH" = "true" ]; then set -- "$@" --publish; fi
           if [ "$NEW_RECORD" = "true" ]; then set -- "$@" --new-record; fi
-          uv run python -m src.zenodo_upload "$@"
+          uv run python -m src.zenodo_upload "$@" --result-json output/upload-result.json
+
+      - name: Validate Stamped Metadata
+        if: ${{ github.event_name == 'schedule' || (inputs.upload && inputs.publish) }}
+        working-directory: ./output/feeds
+        run: sh ../../tests/validate_metadata.sh
+
+      # A commit per published version: a public record of what was archived,
+      # and repository activity, without which GitHub disables the schedule
+      # after 60 days.
+      - name: Log Published Version
+        if: ${{ vars.ZENODO_SANDBOX != 'true' && (github.event_name == 'schedule' || (inputs.upload && inputs.publish)) }}
+        run: |
+          python3 - <<'EOF'
+          import csv, json
+          from pathlib import Path
+          result = json.load(open("output/upload-result.json"))
+          snap = json.load(open("output/feeds/datapackage.json"))["transitous_snapshot"]
+          log = Path("published_versions.csv")
+          new = not log.exists()
+          with log.open("a", newline="") as f:
+              w = csv.writer(f, lineterminator="\n")
+              if new:
+                  w.writerow(["snapshot_date", "variant", "record_id", "concept_id", "doi"])
+              w.writerow([snap["snapshot_date"], snap["variant"],
+                          result["record_id"], result["concept_id"], result["doi"]])
+          EOF
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add published_versions.csv
+          git commit -m "Log published version $(tail -1 published_versions.csv | cut -d, -f1-2)"
+          git pull --rebase && git push

@@ -27,13 +27,18 @@ contributors:
     role: {id: contactperson}
     affiliations: [{id: "01k97gp34"}]
 
+# Mixed rights. Custom entries only: vocabulary entries (id: cc0-1.0, id: mit)
+# lose their description in DataCite and would read as a licence for the
+# whole record, feeds included.
 rights:
-  - title: {en: "Feeds: licence stated by each publisher"}
-    description: {en: "Each feed keeps the licence its publisher stated, listed per feed in catalog.csv, license.json and 01_LICENSE.md. Some feeds state no licence."}
-  - id: cc0-1.0
-    description: {en: "Catalog, documentation and metadata files."}
-  - id: mit
-    description: {en: "Download client and scripts."}
+  - title: {en: "Mixed rights: each feed under the licence its publisher stated (some state none)"}
+    description: {en: "Each feed keeps the licence and attribution terms its publisher stated, listed per feed in catalog.csv (license_spdx, license_url, attribution_text, file_licenses), license.json and 01_LICENSE.md. Some feeds are non-commercial or share-alike, and some state no licence. Check the publisher's terms before reuse."}
+  - title: {en: "Catalog, documentation and metadata files only: CC0 1.0"}
+    description: {en: "catalog.csv, 00_README.md, 01_LICENSE.md, datapackage.json, croissant.json, CITATION.cff and sha256sums.txt. Does not apply to the feeds."}
+    link: "https://creativecommons.org/publicdomain/zero/1.0/"
+  - title: {en: "Download client and scripts only: MIT"}
+    description: {en: "transitous_archive.py, download_all.sh and download_all.ps1. Does not apply to the feeds."}
+    link: "https://opensource.org/licenses/MIT"
 
 subjects:
   - {id: "gemet:concept/6818"}    # Public transport
@@ -71,9 +76,12 @@ variants:
       feeds that Transitous routes on.</p>
 
 description: >-
-  <p>Each version is one dated snapshot, so the timetables valid at a past date can be
-  retrieved for routing and accessibility research (OpenStreetMap keeps history for streets;
-  timetables usually disappear once replaced).</p>
+  <p>Each version is one dated snapshot of the timetables Transitous served on that day, so
+  past timetables can be retrieved for routing and accessibility research (OpenStreetMap keeps
+  history for streets; timetables usually disappear once replaced). Snapshots are monthly, and
+  a feed covers the service period its publisher released, so the snapshot before a given day
+  may not contain every timetable valid on that day; <code>service_start</code> and
+  <code>service_end</code> in the catalog show each feed's range.</p>
   <h3>Getting data</h3>
   <p>Use <code>transitous_archive.py</code> (Python 3.8+, no extra packages) to pick the
   snapshot for a date and download only the feeds you need, for example
