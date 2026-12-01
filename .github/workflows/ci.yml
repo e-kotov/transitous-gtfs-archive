@@ -36,14 +36,17 @@ jobs:
           curl -fsSL -o download_all.sh "https://sandbox.zenodo.org/api/records/$SANDBOX_RECORD/files/download_all.sh/content"
           sh download_all.sh "" all
 
+  # No checkout: the repository has file names Windows cannot hold (".agent/...:..."),
+  # and testing the copies stamped into the record is what users run anyway.
   download-windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Python client
+      - name: Python client from the record
         shell: pwsh
         run: |
-          python src/transitous_archive.py get --sandbox --concept $env:SANDBOX_CONCEPT --date 2026-11-30 --country MD --out got
+          Invoke-WebRequest -UseBasicParsing -OutFile transitous_archive.py "https://sandbox.zenodo.org/api/records/$env:SANDBOX_RECORD/files/transitous_archive.py/content"
+          python transitous_archive.py get --date 2026-11-30 --country MD --out got
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           if ((Get-ChildItem got/2026-11-30/*.zip).Count -ne 3) { exit 1 }
       - name: download_all.ps1 in Windows PowerShell 5.1
         shell: powershell
