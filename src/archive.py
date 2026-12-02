@@ -8,6 +8,7 @@ download all feeds before uploading.
 """
 
 import argparse
+import os
 import sys
 import time
 from pathlib import Path
@@ -51,6 +52,41 @@ RAW_DIRECTORY_URL = "https://api.transitous.org/source-data/raw/"
 # archive of https://api.transitous.org/source-data/processed/ (feeds
 # processed by gtfsclean)".
 MIRROR_RAW_SINCE = "2026-10-07"
+
+SOFTWARE_NOTE = (
+    "Newest commits on the capture date, so the latest state that can have been used. Transitous does not "
+    "publish which build processed a feed: it re-processes a feed only when a new download arrives and "
+    "installs the newest gtfsclean when it rebuilds its import image. Each feed was therefore fetched "
+    "(and, for processed feeds, cleaned) between its source_last_modified time and the capture date, "
+    "possibly with an earlier state of these repositories."
+)
+
+
+def software_state(until: str, variant: str) -> Dict:
+    """Newest commit of Transitous (and of gtfsclean for processed feeds) at `until`.
+
+    Never fails the build: a lookup error is recorded instead of a commit.
+    """
+    repos = [("transitous", "public-transport/transitous")]
+    if variant == "processed":
+        repos.append(("gtfsclean", "public-transport/gtfsclean"))
+    headers = {"Accept": "application/vnd.github+json", **HTTP_HEADERS}
+    if os.environ.get("GITHUB_TOKEN"):
+        headers["Authorization"] = f"Bearer {os.environ['GITHUB_TOKEN']}"
+    out = {"captured_before": until, "note": SOFTWARE_NOTE}
+    for name, repo in repos:
+        entry = {"repository": f"https://github.com/{repo}"}
+        try:
+            r = requests.get(f"https://api.github.com/repos/{repo}/commits",
+                             params={"until": until, "per_page": 1}, headers=headers, timeout=30)
+            r.raise_for_status()
+            c = r.json()[0]
+            entry.update(commit=c["sha"], date=c["commit"]["committer"]["date"])
+        except (requests.RequestException, ValueError, LookupError) as e:
+            entry.update(commit=None, error=str(e)[:200])
+        out[name] = entry
+    return out
+
 
 VARIANT_DESCRIPTIONS = {
     "processed": (
@@ -461,6 +497,13 @@ def download_all_feeds(
                  "partial: " + ", ".join(f"{k}={v}" for k, v in
                                          (("country", country), ("shard", shard_filter), ("limit", limit)) if v),
     }
+
+    # Capture time: the end of the snapshot day for a dated snapshot, else now
+    if snapshot_date and snapshot_date < datetime.now().strftime('%Y-%m-%d'):
+        captured = f"{snapshot_date}T23:59:59Z"
+    else:
+        captured = datetime.now().astimezone().isoformat(timespec="seconds")
+    provenance["software"] = software_state(captured, variant)
 
     if verbose:
         print(f"Discovering feeds in {base_url} ({variant}); licence list: {license_source}")

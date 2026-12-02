@@ -277,3 +277,16 @@ def test_client_download_all_resumes_whole_files(tmp_path):
         server.shutdown()
     assert ok and (tmp_path / "f.zip").read_bytes() == payload
     assert calls[0] == 0 and calls[1] > 0
+
+
+def test_software_lookup_failure_does_not_stop_build(monkeypatch):
+    from src import archive
+    import requests
+
+    def boom(*a, **k):
+        raise requests.ConnectionError("no network")
+    monkeypatch.setattr(archive.requests, "get", boom)
+    sw = archive.software_state("2026-10-05T23:59:59Z", "processed")
+    assert sw["transitous"]["commit"] is None and "no network" in sw["transitous"]["error"]
+    assert sw["gtfsclean"]["commit"] is None
+    assert "gtfsclean" not in archive.software_state("2026-11-30T23:59:59Z", "raw")

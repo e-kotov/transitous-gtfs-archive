@@ -133,6 +133,33 @@ class Zenodo:
         except RuntimeError:
             return False
 
+    def add_variant_link(self, rid: str, doi: str) -> bool:
+        """Add an isVariantFormOf link to a published record, in place (no new version).
+
+        For the first version of a record, published before the companion record
+        existed. Only the metadata changes; the files, including 00_README.md, cannot.
+        Returns False if the link is already there.
+        """
+        rec = self._call("GET", f"/records/{rid}")
+        if any(x.get("identifier") == doi for x in rec["metadata"].get("related_identifiers", [])):
+            print(f"Record {rid} already links to {doi}")
+            return False
+        draft = self._call("POST", f"/records/{rid}/draft")   # edit draft of the published record
+        try:
+            meta = draft["metadata"]
+            meta.setdefault("related_identifiers", []).append(
+                {"identifier": doi, "scheme": "doi", "relation_type": {"id": "isvariantformof"},
+                 "resource_type": {"id": "dataset"}})
+            self._call("PUT", f"/records/{rid}/draft", json={
+                "metadata": meta, "files": {"enabled": True}, "access": draft["access"],
+                "pids": draft.get("pids", {})})
+            self.publish(rid)
+        except BaseException:
+            self.discard(rid)   # drops only the unpublished edit; the published record stays
+            raise
+        print(f"Record {rid} now links to {doi}")
+        return True
+
     def reserve_doi(self, rid: str) -> Dict:
         return self._call("POST", f"/records/{rid}/draft/pids/doi")
 
@@ -190,6 +217,14 @@ def build_metadata(prov: Dict, summary: Dict, companion_doi: Optional[str] = Non
         f"{summary['unlisted']} files are not in that list and {summary['no_license']} feeds state no licence; "
         f"see 00_README.md.</p>"
     )
+    sw = prov.get("software") or {}
+    states = [f"{name} <code>{sw[name]['commit'][:7]}</code> ({sw[name]['date'][:10]})"
+              for name in ("transitous", "gtfsclean") if (sw.get(name) or {}).get("commit")]
+    if states:
+        this_version += (f"<p>Newest software commits on the capture date: {', '.join(states)}. These are the "
+                         "latest states that can have been used; Transitous re-processes a feed only when a new "
+                         "download arrives, so a feed may have been handled by an earlier state "
+                         "(details in datapackage.json, transitous_snapshot.software).</p>")
     meta = {k: copy.deepcopy(cfg[k]) for k in
             ("resource_type", "publisher", "languages", "creators", "contributors", "rights", "subjects")}
     meta.update({
@@ -313,6 +348,8 @@ def _fill_draft(zen, directory, prov, draft, rid, base, concept_id, publish, com
     draft = zen.reserve_doi(rid)
     doi = draft["pids"]["doi"]["identifier"]
     ids = metadata.identifiers(base, rid, draft["parent"]["id"], doi)
+    if companion_doi:
+        ids["companion_doi"] = companion_doi
     print(f"Reserved DOI {doi}; concept {ids['concept_id']}")
 
     metadata.stamp(directory, ids)
@@ -342,6 +379,9 @@ def main():
     ap.add_argument("directory", type=Path, nargs="?")
     ap.add_argument("--discard-draft", metavar="RECORD_ID",
                     help="only discard this unpublished draft (recovery after an interrupted upload)")
+    ap.add_argument("--add-variant-link", nargs=2, metavar=("RECORD_ID", "COMPANION_DOI"),
+                    help="only add the companion record's concept DOI to a published version "
+                         "(for the first version of a record, published before the companion existed)")
     ap.add_argument("--concept-id", help="concept ID of the variant's record (default: ZENODO_CONCEPT_ID_<VARIANT>)")
     ap.add_argument("--sandbox", action="store_true",
                     default=os.environ.get("ZENODO_SANDBOX", "").lower() == "true")
@@ -363,6 +403,13 @@ def main():
         if zen.is_published(args.discard_draft):
             sys.exit(f"Record {args.discard_draft} is published; only unpublished drafts are discarded.")
         zen.discard(args.discard_draft)
+        return
+    if args.add_variant_link:
+        rid, doi = args.add_variant_link
+        try:
+            Zenodo(base, token).add_variant_link(rid, doi)
+        except RuntimeError as e:
+            sys.exit(f"Adding the link failed: {e}")
         return
     if not args.directory:
         ap.error("directory is required")

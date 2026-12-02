@@ -63,13 +63,20 @@ In this version: {{ s.parsed }} of {{ s.feeds }} feeds parsed; service dates ran
 - Licence list: `{{ p.license_source }}` (SHA-256 `{{ p.license_sha256 }}`), included unchanged as `license.json`.
 - `source_last_modified` is the time the file last changed on the Transitous server, so a feed can be older than the snapshot date.
 - Built by the open-source pipeline at <https://github.com/e-kotov/transitous-gtfs-archive>.
+{%- if p.software %}
+- Software state on the capture date (the latest that can have been used; `transitous_snapshot.software` in `datapackage.json`):
+{%- for name in ["transitous", "gtfsclean"] if p.software[name] %}
+  {{ name }} {% if p.software[name].commit %}[`{{ p.software[name].commit[:7] }}`]({{ p.software[name].repository }}/commit/{{ p.software[name].commit }}) ({{ p.software[name].date[:10] }}){% else %}unknown (lookup failed){% endif %}{{ ";" if not loop.last else "." }}
+{%- endfor %}
+  Transitous re-processes a feed only when a new download arrives, so a feed may have been handled by an earlier state.
+{%- endif %}
 
 ## Caveats
 
 {%- if p.variant == "processed" %}
-- **Processed feeds.** Transitous cleans feeds (gtfsclean/gtfstidy): invalid trips or agencies and parts already contained in other feeds may be removed, so a file need not cover its source's full area. Use all files of a region together. The companion record holds the unprocessed feeds.
+- **Processed feeds.** Transitous cleans feeds (gtfsclean/gtfstidy): invalid trips or agencies and parts already contained in other feeds may be removed, so a file need not cover its source's full area. Use all files of a region together. The companion record{% if ids.companion_doi %} ([{{ ids.companion_doi }}](https://doi.org/{{ ids.companion_doi }})){% endif %} holds the unprocessed feeds.
 {%- else %}
-- **Unprocessed feeds.** These are the files as Transitous downloaded them. They can overlap with each other and may contain errors that Transitous removes before routing. The companion record holds the processed feeds.
+- **Unprocessed feeds.** These are the files as Transitous downloaded them. They can overlap with each other and may contain errors that Transitous removes before routing. The companion record{% if ids.companion_doi %} ([{{ ids.companion_doi }}](https://doi.org/{{ ids.companion_doi }})){% endif %} holds the processed feeds.
 {%- endif %}
 - **{{ s.unlisted }} files are not in the snapshot's licence list** (`in_license_list = false`). Most belong to sources Transitous had disabled or removed but whose files were still on its server. They carry no attribution metadata here.
 - **{{ s.no_license }} feeds state no licence** (empty `license_spdx` and `license_url`). Check the publisher's terms before reuse.

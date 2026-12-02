@@ -65,7 +65,10 @@ uv run python -m src.archive -o build/md --country MD
 uv run python -m src.zenodo_upload build/md --sandbox --new-record --publish
 uv run python -m src.zenodo_upload build/processed --publish        # uses ZENODO_CONCEPT_ID_PROCESSED
 uv run python -m src.zenodo_upload --discard-draft RECORD_ID        # recovery after an interrupted upload
+uv run python -m src.zenodo_upload --add-variant-link RECORD_ID COMPANION_DOI   # link a first version to the other record
 ```
+
+Each version records the newest Transitous commit (and, for processed feeds, the newest gtfsclean commit) on its capture date in `datapackage.json` (`transitous_snapshot.software`) and `00_README.md`. Transitous does not publish which build processed a feed, so these are the latest states that can have been used, not proof of the exact one.
 
 ### Upload safety rules (enforced by `zenodo_upload.py`)
 
@@ -81,7 +84,7 @@ uv run python -m src.zenodo_upload --discard-draft RECORD_ID        # recovery a
 
 `.github/workflows/archive.yml` builds, verifies every byte range, validates the metadata (`tests/validate_metadata.sh`), and optionally uploads. Inputs: `source` (`live-processed`, `live-raw`, `mirror`), `mirror_snapshot`, `license_json_url`, `license_origin`, `country`, `upload`, `publish`, `new_record`.
 
-- Backfill: one manual run per snapshot, oldest first, each started after the previous one finished (GitHub keeps only one waiting run).
+- Backfill: one manual run per snapshot, oldest first, each started after the previous one finished (GitHub keeps only one waiting run). Publish the first raw version before the processed backfill and set `ZENODO_CONCEPT_DOI_RAW`: every processed version then links to the raw record. Afterwards, add the processed record's concept DOI to that first raw version with `--add-variant-link` (a metadata edit; its `00_README.md` cannot change and does not name the processed record).
 - Monthly schedule (2nd of the month, both sources): off until the repository variable `ENABLE_SCHEDULE` is `true`.
 - Each published production version is appended to `published_versions.csv` by the workflow. This also keeps the repository active; GitHub disables schedules after 60 days without activity.
 - Secrets and variables: secret `ZENODO_TOKEN`; variables `ZENODO_SANDBOX` (`true` sends uploads to the sandbox), `ZENODO_CONCEPT_ID_PROCESSED`, `ZENODO_CONCEPT_ID_RAW`, `ZENODO_CONCEPT_DOI_PROCESSED`, `ZENODO_CONCEPT_DOI_RAW` (link the two records), `ENABLE_SCHEDULE`.

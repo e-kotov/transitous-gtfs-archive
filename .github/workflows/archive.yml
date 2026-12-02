@@ -124,6 +124,7 @@ jobs:
           LICENSE_JSON_URL: ${{ inputs.license_json_url || '' }}
           LICENSE_ORIGIN: ${{ inputs.license_origin || '' }}
           COUNTRY: ${{ inputs.country || '' }}
+          GITHUB_TOKEN: ${{ github.token }}   # read-only GitHub API lookup of the software commits
         run: |
           set -- --output-dir ./output/feeds
           case "$SOURCE" in
