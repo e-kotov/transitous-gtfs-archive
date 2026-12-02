@@ -76,14 +76,19 @@ def software_state(until: str, variant: str) -> Dict:
     out = {"captured_before": until, "note": SOFTWARE_NOTE}
     for name, repo in repos:
         entry = {"repository": f"https://github.com/{repo}"}
-        try:
-            r = requests.get(f"https://api.github.com/repos/{repo}/commits",
-                             params={"until": until, "per_page": 1}, headers=headers, timeout=30)
-            r.raise_for_status()
-            c = r.json()[0]
-            entry.update(commit=c["sha"], date=c["commit"]["committer"]["date"])
-        except (requests.RequestException, ValueError, LookupError) as e:
-            entry.update(commit=None, error=str(e)[:200])
+        for attempt in range(3):   # a transient error would otherwise be frozen into the version
+            try:
+                r = requests.get(f"https://api.github.com/repos/{repo}/commits",
+                                 params={"until": until, "per_page": 1}, headers=headers, timeout=30)
+                r.raise_for_status()
+                c = r.json()[0]
+                entry.update(commit=c["sha"], date=c["commit"]["committer"]["date"])
+                entry.pop("error", None)
+                break
+            except (requests.RequestException, ValueError, LookupError) as e:
+                entry.update(commit=None, error=str(e)[:200])
+                if attempt < 2:
+                    time.sleep(10 * (attempt + 1))
         out[name] = entry
     return out
 
@@ -482,8 +487,11 @@ def download_all_feeds(
         base_url += '/'
     license_source = license_source or f"{base_url}license.json"
     # A local copy is recorded by its origin, never by its local path
+    if not license_source.startswith(("http://", "https://")) and not (license_origin or "").startswith(("http://", "https://")):
+        raise ValueError(f"A local licence list ({license_source}) needs --license-origin: the URL it was copied "
+                         "from and its Last-Modified time (see provenance/README.md)")
     if license_origin is None:
-        license_origin = license_source if license_source.startswith(("http://", "https://")) else Path(license_source).name
+        license_origin = license_source
     provenance = {
         "snapshot_date": snapshot_date or datetime.now().strftime('%Y-%m-%d'),
         "source_url": base_url,

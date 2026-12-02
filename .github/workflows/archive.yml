@@ -199,7 +199,8 @@ jobs:
           set -- ./output/feeds
           if [ "$PUBLISH" = "true" ]; then set -- "$@" --publish; fi
           if [ "$NEW_RECORD" = "true" ]; then set -- "$@" --new-record; fi
-          uv run python -m src.zenodo_upload "$@" --result-json output/upload-result.json --draft-file output/open-draft.txt
+          uv run python -m src.zenodo_upload "$@" --check-stamped tests/validate_metadata.sh \
+            --result-json output/upload-result.json --draft-file output/open-draft.txt
 
       # A cancelled or timed-out job kills the uploader before it can clean up,
       # and an open draft blocks every later version (seen in the sandbox

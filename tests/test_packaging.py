@@ -286,7 +286,20 @@ def test_software_lookup_failure_does_not_stop_build(monkeypatch):
     def boom(*a, **k):
         raise requests.ConnectionError("no network")
     monkeypatch.setattr(archive.requests, "get", boom)
+    monkeypatch.setattr(archive.time, "sleep", lambda s: None)
     sw = archive.software_state("2026-10-05T23:59:59Z", "processed")
     assert sw["transitous"]["commit"] is None and "no network" in sw["transitous"]["error"]
     assert sw["gtfsclean"]["commit"] is None
     assert "gtfsclean" not in archive.software_state("2026-11-30T23:59:59Z", "raw")
+
+
+def test_companion_doi_must_match_target():
+    from src.zenodo_upload import PRODUCTION, SANDBOX, check_companion_doi
+    check_companion_doi("10.5281/zenodo.123", PRODUCTION)
+    check_companion_doi("10.5072/zenodo.123", SANDBOX)
+    for doi, base in [("10.5072/zenodo.123", PRODUCTION),        # sandbox DOI left over after the switch
+                      ("10.5281/zenodo.123", SANDBOX),
+                      ("https://doi.org/10.5281/zenodo.123", PRODUCTION),
+                      ("10.5281/zenodo.123 ", PRODUCTION), ("", PRODUCTION)]:
+        with pytest.raises(RuntimeError):
+            check_companion_doi(doi, base)

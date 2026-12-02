@@ -20,7 +20,9 @@ import hashlib
 import html
 import json
 import os
+import re
 import signal
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -257,10 +259,20 @@ def build_metadata(prov: Dict, summary: Dict, companion_doi: Optional[str] = Non
     return meta
 
 
+def check_companion_doi(doi: str, base: str) -> None:
+    """The companion DOI is frozen into 00_README.md, so it is checked before any draft exists:
+    a bare Zenodo DOI with the prefix of the target (a sandbox DOI left in a variable after the
+    switch to production would otherwise end up in every published version)."""
+    prefix = "10.5072" if base == SANDBOX else "10.5281"
+    if not re.fullmatch(rf"{re.escape(prefix)}/zenodo\.\d+", doi or ""):
+        raise RuntimeError(f"Companion DOI {doi!r} is not a bare {prefix}/zenodo.N DOI for {base}; "
+                           "check ZENODO_CONCEPT_DOI_PROCESSED / _RAW.")
+
+
 def upload_directory(directory: Path, base: str, token: str, concept_id: Optional[str],
                      publish: bool = False, companion_doi: Optional[str] = None,
                      new_record: bool = False, allow_older: bool = False,
-                     draft_file: Optional[Path] = None) -> Dict:
+                     draft_file: Optional[Path] = None, stamped_check: Optional[Path] = None) -> Dict:
     """Upload one version. `draft_file` holds the ID of the draft while it is
     open, so a step that runs after a cancelled or killed job can discard it."""
     directory = Path(directory)
@@ -272,6 +284,8 @@ def upload_directory(directory: Path, base: str, token: str, concept_id: Optiona
         raise RuntimeError(f"This is a partial test build ({prov['scope']}); only complete builds go to "
                            "production Zenodo. Use the sandbox for tests.")
     files = upload_files(directory)
+    if companion_doi:
+        check_companion_doi(companion_doi, base)
     if not concept_id and not new_record:
         raise RuntimeError("No concept ID for this variant. Pass --new-record only to start a new record.")
     if concept_id and new_record:
@@ -301,7 +315,8 @@ def upload_directory(directory: Path, base: str, token: str, concept_id: Optiona
         raise KeyboardInterrupt(f"signal {signum}")
     old_handler = signal.signal(signal.SIGTERM, on_term)
     try:
-        result = _fill_draft(zen, directory, prov, draft, rid, base, concept_id, publish, companion_doi, files)
+        result = _fill_draft(zen, directory, prov, draft, rid, base, concept_id, publish, companion_doi, files,
+                             stamped_check)
     except BaseException:
         if publish and zen.is_published(rid):
             print(f"Publishing reported an error, but record {rid} is published; keeping it.")
@@ -343,7 +358,8 @@ def upload_files(directory: Path) -> list:
     return sorted(directory / n for n in present)
 
 
-def _fill_draft(zen, directory, prov, draft, rid, base, concept_id, publish, companion_doi, files) -> Dict:
+def _fill_draft(zen, directory, prov, draft, rid, base, concept_id, publish, companion_doi, files,
+                stamped_check=None) -> Dict:
     print(f"Draft {rid} ({'new version of ' + concept_id if concept_id else 'new record'})")
     draft = zen.reserve_doi(rid)
     doi = draft["pids"]["doi"]["identifier"]
@@ -355,6 +371,10 @@ def _fill_draft(zen, directory, prov, draft, rid, base, concept_id, publish, com
     metadata.stamp(directory, ids)
     if sorted(upload_files(directory)) != files:
         raise RuntimeError("Stamping changed the file set")
+    if stamped_check:   # the stamped files are the ones that become permanent; check them before upload
+        r = subprocess.run(["sh", str(Path(stamped_check).resolve()), "--offline"], cwd=directory)
+        if r.returncode:
+            raise RuntimeError(f"Stamped metadata failed validation ({stamped_check}, exit {r.returncode})")
     for path in files:
         print(f"Uploading {path.name} ({path.stat().st_size / 1e6:.1f} MB)")
         zen.upload(rid, path)
@@ -390,6 +410,8 @@ def main():
                     help="start a new record (only for the first version of a variant)")
     ap.add_argument("--allow-older", action="store_true", help=argparse.SUPPRESS)  # tests only
     ap.add_argument("--result-json", type=Path, help="write record ID, concept ID and DOI to this file")
+    ap.add_argument("--check-stamped", type=Path, metavar="SCRIPT",
+                    help="validate the stamped files with this script (run with --offline) before uploading them")
     ap.add_argument("--draft-file", type=Path,
                     help="keep the open draft's ID in this file until the upload ends (for cleanup after a kill)")
     args = ap.parse_args()
@@ -398,15 +420,18 @@ def main():
     if not token:
         sys.exit("Set ZENODO_TOKEN.")
     base = SANDBOX if args.sandbox else PRODUCTION
+    print(f"Target: {base}", flush=True)
     if args.discard_draft:
         zen = Zenodo(base, token)
         if zen.is_published(args.discard_draft):
             sys.exit(f"Record {args.discard_draft} is published; only unpublished drafts are discarded.")
-        zen.discard(args.discard_draft)
+        if not zen.discard(args.discard_draft):
+            sys.exit(1)
         return
     if args.add_variant_link:
         rid, doi = args.add_variant_link
         try:
+            check_companion_doi(doi, base)
             Zenodo(base, token).add_variant_link(rid, doi)
         except RuntimeError as e:
             sys.exit(f"Adding the link failed: {e}")
@@ -421,7 +446,7 @@ def main():
     try:
         result = upload_directory(args.directory, base, token,
                                   concept, args.publish, companion, args.new_record, args.allow_older,
-                                  args.draft_file)
+                                  args.draft_file, args.check_stamped)
     except Exception as e:
         sys.exit(f"Upload failed: {e}")
     print(result)
