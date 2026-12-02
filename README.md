@@ -74,7 +74,8 @@ uv run python -m src.zenodo_upload --discard-draft RECORD_ID        # recovery a
 - The concept ID must belong to the record of the build's variant (processed or raw).
 - A snapshot not newer than the record's newest version is refused: Zenodo makes the last-created version "latest", so the backfill must run oldest first.
 - Only the files listed in `sha256sums.txt` are uploaded; any other file in the directory stops the upload.
-- A failed upload discards its draft, because an open draft blocks the next version. If that fails, use `--discard-draft`.
+- A failed upload discards its draft, because an open draft blocks the next version; after a cancelled or timed-out job a workflow step discards it. If that fails too, use `--discard-draft`.
+- After a discarded new-version draft, Zenodo answers HTTP 410 on the record's concept ID (and its concept DOI landing page) until the next version is published (reproduced on the sandbox, December 2026). The uploader and the download client then find the newest version through Zenodo search; publish the retry soon.
 
 ### GitHub Actions
 

@@ -65,7 +65,23 @@ class Zenodo:
         raise AssertionError("unreachable")
 
     def latest(self, concept_id: str) -> Dict:
-        return self._call("GET", f"/records/{concept_id}/versions/latest")
+        """Latest published version of the record.
+
+        Zenodo answers 410 on the concept ID after a new-version draft has been
+        discarded, until the next version is published (reproduced on the
+        sandbox, December 2026). Search still lists the published versions.
+        """
+        try:
+            return self._call("GET", f"/records/{concept_id}/versions/latest")
+        except RuntimeError as e:
+            if "HTTP 410" not in str(e):
+                raise
+            res = self._call("GET", "/records", params={"q": f"parent.id:{concept_id}", "allversions": "true",
+                                                        "sort": "newest", "size": 1})
+            if not res["hits"]["hits"]:
+                raise
+            print(f"Concept {concept_id} answers 410 (a discarded draft); using the newest published version")
+            return res["hits"]["hits"][0]
 
     def new_record(self) -> Dict:
         return self._call("POST", "/records", json={

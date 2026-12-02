@@ -90,7 +90,17 @@ def list_versions(base, any_id):
     any_id may be a record ID or the concept ID; /versions needs a record ID,
     and /versions/latest accepts both.
     """
-    latest = get_json(f"{base}/api/records/{any_id}/versions/latest")
+    try:
+        latest = get_json(f"{base}/api/records/{any_id}/versions/latest")
+    except urllib.error.HTTPError as e:
+        # Zenodo answers 410 on the concept ID for a while after an unpublished
+        # draft of a new version was discarded; search still finds the versions
+        if e.code != 410:
+            raise
+        hits = get_json(f"{base}/api/records?q=parent.id:{any_id}&allversions=true&sort=newest&size=1")["hits"]["hits"]
+        if not hits:
+            raise
+        latest = hits[0]
     # 25 per page is the limit for anonymous requests
     url = f"{base}/api/records/{latest['id']}/versions?size=25"
     versions = []
