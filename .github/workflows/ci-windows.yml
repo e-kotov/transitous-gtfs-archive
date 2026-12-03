@@ -14,8 +14,8 @@ permissions:
   contents: read
 
 env:
-  SANDBOX_CONCEPT: "652956"
-  SANDBOX_RECORD: "652960"   # snapshot 2026-11-30 (raw, Moldova slice)
+  SANDBOX_CONCEPT: "654094"
+  SANDBOX_RECORD: "654096"   # snapshot 2026-11-30 (raw, Moldova slice)
 
 jobs:
   client:
