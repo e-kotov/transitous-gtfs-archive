@@ -33,7 +33,7 @@ rights:
   - title: {en: "Mixed rights: each feed keeps the licence stated by its publisher (some feeds state no licence)"}
     description: {en: "Each feed keeps the licence and attribution terms stated by its publisher. These terms appear per feed in catalog.csv (columns license_spdx, license_url, attribution_text, and file_licenses), license.json, and 01_LICENSE.md. Some feeds prohibit commercial use or require share-alike terms, and some feeds state no licence. Check the publisher's terms before reuse."}
   - title: {en: "Catalog, documentation, and metadata files only: CC0 1.0"}
-    description: {en: "Applies only to catalog.csv, 00_README.md, 01_LICENSE.md, datapackage.json, croissant.json, CITATION.cff, and sha256sums.txt. Does not apply to the feeds."}
+    description: {en: "Applies only to catalog.csv, not_archived.csv, 00_README.md, 01_LICENSE.md, datapackage.json, croissant.json, CITATION.cff, and sha256sums.txt. Does not apply to the feeds."}
     link: "https://creativecommons.org/publicdomain/zero/1.0/"
   - title: {en: "Download client and shell script only: MIT"}
     description: {en: "Applies only to transitous_archive.py and download_all.sh. Does not apply to the feeds."}
@@ -133,8 +133,35 @@ description: >-
   source URL, service dates, table row counts, and stop bounding box.
   <code>datapackage.json</code> (Frictionless Data Package v2) and <code>croissant.json</code>
   (Croissant 1.1) describe <code>catalog.csv</code> in machine-readable form.
+  <code>not_archived.csv</code> lists the files on the source server that a version leaves out.
   <code>license.json</code> is an unchanged copy of the Transitous licence list for the
   snapshot. <code>sha256sums.txt</code> lists the SHA-256 checksum of every other file.</p>
+  <h3>Old and unused feeds</h3>
+  <p>Each version holds the newest file that Transitous had on the capture date; Transitous did
+  not necessarily download it that month. <code>source_last_modified</code> in
+  <code>catalog.csv</code> shows when each file last changed, and a <code>service_end</code>
+  before the capture date means that the timetable had expired.</p>
+  <p>Each version leaves out files that Transitous did not use on the capture date, as far as
+  the Transitous records show. A file is left out only when they all agree: its source is
+  skipped or no longer in the Transitous feed list (feeds/*.json) at the capture date and was
+  already skipped or absent in the same way seven days earlier (so the import that the
+  Transitous routers served did not use it either), the Transitous licence list
+  (<code>license.json</code>, written at most two days before the capture time) does not
+  include it, and the MOTIS configuration of the import (<code>config.yml</code>, where the
+  source has one) does not name it. These are mostly expired feeds, feeds that Transitous could
+  not download, and old files that stayed on the server after their source was removed. Files
+  with an unclear status are kept. If the licence list is newer than the capture time, more than
+  two days older, or of unknown time, or a feed list or registry cannot be read, the version
+  keeps every file; the section "This version" says which applies.
+  <code>not_archived.csv</code> lists the left-out files with the reason.</p>
+  <h3>Overlapping feeds</h3>
+  <p>Some feeds contain the same trips, for example a national feed and a city feed. MOTIS,
+  with the Transitous settings (<code>merge_dupes_intra_src</code> and
+  <code>merge_dupes_inter_src</code> in the Transitous <code>config.yml</code>), merges these
+  duplicates when it imports the feeds. Other routing engines may keep both copies. R5, for
+  example, loads each feed separately. Duplicate trips can make counts of departures and
+  service frequencies too high. If you do not use MOTIS with these settings, select the feeds
+  for your area or remove duplicates first.</p>
   <h3>Licences</h3>
   <p>Each feed keeps the licence stated by its publisher, listed per feed in
   <code>catalog.csv</code>, <code>license.json</code>, and <code>01_LICENSE.md</code>. Some
@@ -145,8 +172,14 @@ description: >-
 
 method: >-
   <p>For each version, the archiver reads the directory listing on the Transitous server (or a
-  dated weekly mirror of that folder). The archiver downloads each feed once, verifies its
-  transfer, computes its SHA-256 checksum, and reads summary statistics from the GTFS tables.
+  dated weekly mirror of that folder). It reads the Transitous feed list (feeds/*.json) at the
+  newest Transitous commit before the capture time and resolves Mobility Database and Transitland
+  sources as Transitous does. When the licence list was written in the two days before the
+  capture time, the archiver leaves out files that both the feed list and the licence list show
+  as unused, if the feed list showed them as unused in the same way seven days earlier and the
+  MOTIS configuration does not name them, and lists them in <code>not_archived.csv</code>;
+  otherwise it keeps every file. The archiver downloads each
+  remaining feed once, verifies its transfer, computes its SHA-256 checksum, and reads summary statistics from the GTFS tables.
   The archiver stores the unchanged feed files in uncompressed ZIP shards, verifies that each
   feed's byte range inside its shard hashes to the recorded SHA-256 checksum, and writes
   <code>catalog.csv</code> and the metadata files. Source code:

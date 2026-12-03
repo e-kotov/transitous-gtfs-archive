@@ -13,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Optional, List, Dict
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 
 import requests
@@ -21,8 +21,10 @@ from . import HTTP_HEADERS
 from . import metadata
 from .feedstats import gtfs_stats
 import zipfile
+import zlib
 import urllib.parse
 import hashlib
+import re
 import shutil
 import struct
 from tqdm import tqdm
@@ -95,6 +97,387 @@ def software_state(until: str, variant: str) -> Dict:
     return out
 
 
+MDB_CATALOG_URL = "https://files.mobilitydatabase.org/feeds_v2.csv"
+_GTFS_SPECS = ("gtfs", "netex")
+
+
+def _github_headers() -> Dict[str, str]:
+    headers = dict(HTTP_HEADERS)
+    if os.environ.get("GITHUB_TOKEN"):
+        headers["Authorization"] = f"Bearer {os.environ['GITHUB_TOKEN']}"
+    return headers
+
+
+def _get(url: str, headers: Optional[Dict] = None, timeout: int = 120, tries: int = 3,
+         params: Optional[Dict] = None) -> requests.Response:
+    """GET with retries; raises the last error."""
+    for attempt in range(tries):
+        try:
+            r = requests.get(url, headers=headers or HTTP_HEADERS, timeout=timeout, params=params)
+            r.raise_for_status()
+            return r
+        except requests.RequestException:
+            if attempt == tries - 1:
+                raise
+            time.sleep(10 * (attempt + 1))
+    raise RuntimeError("unreachable")
+
+
+ATLAS_REPO = "transitland/transitland-atlas"
+_REGISTRY_TYPES = {"mobility-database": "mdb", "transitland-atlas": "transitland"}
+
+
+def registry_kinds(captured: str, mdb_ids: set, atlas_ids: set) -> Dict:
+    """What each referenced registry ID produces, resolved as Transitous does it.
+
+    Transitland (src/transitland.py): an Atlas entry gives a timetable file only if its urls have
+    static_current or static_historic. Transitous CI checks out the Atlas submodule with --remote,
+    so the Atlas revision is the newest main commit before `captured`.
+    Mobility Database (src/mobilitydatabase.py): data_type gtfs gives a timetable file; gtfs_rt
+    and gbfs give none. Records of any other shape stay unknown. Only the current catalogue CSV exists; a feed ID keeps its data type.
+    Returns {"mdb": {id: "static"|"none"}, "transitland": {...}, "mdb_ok", "transitland_ok",
+    "atlas_commit", "mdb_catalog_sha256", "errors"}. Only referenced IDs are kept, so the result
+    can be stored with the version and the classification replayed. IDs missing from a registry
+    that was read are absent; the caller treats them, and every ID of an unreadable registry, as
+    unknown.
+    """
+    import csv
+    import io
+    import json
+    import tarfile
+    out: Dict = {"mdb": {}, "transitland": {}, "mdb_ok": False, "transitland_ok": False, "errors": []}
+    if atlas_ids:
+        try:
+            c = _get(f"https://api.github.com/repos/{ATLAS_REPO}/commits",
+                     headers={"Accept": "application/vnd.github+json", **_github_headers()}, timeout=30,
+                     params={"until": captured, "per_page": 1}).json()
+            out["atlas_commit"] = c[0]["sha"]
+            r = _get(f"https://codeload.github.com/{ATLAS_REPO}/tar.gz/{c[0]['sha']}", headers=_github_headers())
+            read = 0
+            with tarfile.open(fileobj=io.BytesIO(r.content), mode="r:gz") as tar:
+                for member in tar:
+                    parts = member.name.split("/")    # <root>/feeds/x.dmfr.json, as src/transitland.py reads
+                    if member.isfile() and len(parts) == 3 and parts[1] == "feeds" and parts[2].endswith(".dmfr.json"):
+                        try:
+                            data = json.load(tar.extractfile(member))
+                        except ValueError:
+                            continue
+                        feeds = data.get("feeds") if isinstance(data, dict) else None
+                        if not isinstance(feeds, list):
+                            continue
+                        read += 1
+                        for feed in feeds:
+                            if isinstance(feed, dict) and feed.get("id") in atlas_ids:
+                                urls = feed.get("urls")
+                                if not isinstance(urls, dict):
+                                    continue   # Transitous cannot resolve it either: unknown, kept
+                                static = "static_current" in urls or "static_historic" in urls
+                                out["transitland"][feed["id"]] = "static" if static else "none"
+            if not read:   # a restructured Atlas would otherwise make every ID unknown without notice
+                raise ValueError(f"no readable feeds/*.dmfr.json at {c[0]['sha']}")
+            out["transitland_ok"] = True
+        except (requests.RequestException, OSError, EOFError, zlib.error, ValueError, TypeError, KeyError,
+                IndexError, tarfile.TarError) as e:
+            out["errors"].append(f"transitland-atlas: {str(e)[:150]}")
+    if mdb_ids:
+        try:
+            r = _get(MDB_CATALOG_URL, timeout=60)
+            out["mdb_catalog_sha256"] = hashlib.sha256(r.content).hexdigest()
+            rows = 0
+            reader = csv.DictReader(io.StringIO(r.content.decode("utf-8")))
+            if not {"id", "data_type"} <= set(reader.fieldnames or []):
+                raise ValueError("feeds_v2.csv has no id or data_type column")
+            for row in reader:
+                rows += 1
+                kind = {"gtfs": "static", "gtfs_rt": "none", "gbfs": "none"}.get(row.get("data_type") or "")
+                if row["id"] in mdb_ids and kind:   # other or empty data types stay unknown
+                    out["mdb"][row["id"]] = kind
+            if not rows:
+                raise ValueError("feeds_v2.csv has no rows")
+            out["mdb_ok"] = True
+        except (requests.RequestException, ValueError, KeyError, UnicodeDecodeError, csv.Error) as e:
+            out["errors"].append(f"mobility-database: {str(e)[:150]}")
+    return out
+
+
+def source_kind(source: Dict, kinds: Dict) -> str:
+    """'static' if the source gives Transitous a timetable file (or makes MOTIS import one),
+    'none' if it gives none (realtime, bike share), 'unknown' if the registry evidence is missing."""
+    kind = source.get("type")
+    if kind == "url":
+        # src/fetch.py never downloads url sources, but src/generate-motis-config.py imports an
+        # existing <region>_<name>.<spec>.zip for an active url source whose spec (default gtfs)
+        # is gtfs or netex, and generate-attribution.py does not list it
+        return "static" if source.get("spec", "gtfs") in _GTFS_SPECS else "none"
+    registry = _REGISTRY_TYPES.get(kind)
+    if registry:
+        rid = str((source.get("mdb-id") if registry == "mdb" else source.get("transitland-atlas-id")) or "")
+        if not kinds.get(f"{registry}_ok"):
+            return "unknown"
+        return kinds.get(registry, {}).get(rid, "unknown")
+    return "static" if source.get("spec", "gtfs") in _GTFS_SPECS else "none"
+
+
+def _file_status(entries: List[tuple]) -> Optional[Dict[str, str]]:
+    """Status of one file name from its (source, kind) entries; None if it produces no file."""
+    static = [s for s, k in entries if k == "static"]
+    unknown = [s for s, k in entries if k == "unknown"]
+    active = [s for s in static if not s.get("skip")]
+    if not static and not unknown:
+        return None
+    if active:
+        chosen, status = active[0], "active"
+    elif unknown:
+        chosen, status = unknown[0], ""       # cannot tell: the file is kept
+    else:
+        chosen, status = static[0], "skipped"
+    return {
+        "transitous_status": status,
+        "skip_reason": " ".join(str(chosen.get("skip-reason") or "").split()) if status == "skipped" else "",
+        "source_type": str(chosen.get("type") or ""),
+        "registry_id": str(chosen.get("mdb-id") or chosen.get("transitland-atlas-id") or ""),
+    }
+
+
+def mirror_capture_time(base_url: str) -> Optional[str]:
+    """Time (UTC, ISO) when a dated mirror directory was written, from its parent's nginx listing.
+
+    For https://mirror.example/x/2026-11-30/ the parent listing has a row
+    '2026-11-30/  30-Nov-2026 20:29'. Returns None if the row is missing or shows a later day
+    (the folder was edited after the capture). Raises if the listing cannot be read, so a
+    transient error cannot silently pick a later Transitous commit.
+    """
+    m = re.match(r"^(.*/)(\d{4}-\d{2}-\d{2})/$", base_url)
+    if not m:
+        return None
+    for attempt in range(3):
+        try:
+            html = fetch_directory_index(m.group(1))
+            break
+        except requests.RequestException:
+            if attempt == 2:
+                raise
+            time.sleep(10 * (attempt + 1))
+    row = re.search(r'href="' + re.escape(m.group(2)) + r'/"[^>]*>[^<]*</a>\s+(\d{2}-\w{3}-\d{4} \d{2}:\d{2})', html)
+    iso = metadata.iso_listing_time(row.group(1)) if row else ""
+    # The folder time changes whenever an entry changes; a later day means a later edit
+    # (2026-01-19 shows 21-Jan-2026), not the capture, so it is not used then
+    return iso if iso[:10] == m.group(2) else None
+
+
+def _read_feed_regions(commit: Optional[str], repo: str, out: Dict) -> Optional[Dict[str, Optional[List[Dict]]]]:
+    """feeds/*.json at `commit` as {region: sources, or None if the file does not parse or has
+    the wrong shape}. On failure, sets out["error"] and returns None."""
+    import io
+    import json
+    import tarfile
+    if not commit:
+        out["error"] = "no Transitous commit for the time"
+        return None
+    try:
+        r = _get(f"https://codeload.github.com/{repo}/tar.gz/{commit}", headers=_github_headers())
+        regions: Dict[str, Optional[List[Dict]]] = {}
+        with tarfile.open(fileobj=io.BytesIO(r.content), mode="r:gz") as tar:
+            for member in tar:
+                parts = member.name.split("/")
+                if not (member.isfile() and len(parts) == 3 and parts[1] == "feeds"
+                        and parts[2].endswith(".json")):
+                    continue
+                region = parts[2][:-len(".json")]
+                try:
+                    data = json.load(tar.extractfile(member))
+                except ValueError:
+                    data = None
+                sources = data.get("sources") if isinstance(data, dict) else None
+                ok = isinstance(sources, list) and all(isinstance(s, dict) and s.get("name") for s in sources)
+                regions[region] = sources if ok else None
+    except (requests.RequestException, OSError, EOFError, zlib.error, tarfile.TarError) as e:
+        out["error"] = f"{type(e).__name__}: {str(e)[:200]}"
+        return None
+    if not any(v for v in regions.values()):
+        out["error"] = f"no readable feeds/*.json in {repo}@{commit}"
+        return None
+    return regions
+
+
+def _entries_by_file(regions: Dict[str, Optional[List[Dict]]]) -> Dict[str, List[Dict]]:
+    """Feed-list entries keyed by the file name Transitous gives them, <region>_<name>.<spec>.zip."""
+    out: Dict[str, List[Dict]] = {}
+    for region, sources in regions.items():
+        for source in sources or []:
+            out.setdefault(f"{region}_{source['name']}.{source.get('spec', 'gtfs')}.zip", []).append(source)
+    return out
+
+
+# A file is left out only if its feed-list entries were the same this long before the capture.
+# This covers the 48 h licence allowance, the daily router update (the routers can serve the
+# previous day's import) and the import itself, with margin.
+FEED_LIST_WINDOW = timedelta(days=7)
+
+
+def latest_commit(repo: str, until: str) -> Optional[str]:
+    """SHA of the newest commit on the default branch at or before `until` (ISO time)."""
+    try:
+        c = _get(f"https://api.github.com/repos/{repo}/commits", timeout=30,
+                 headers={"Accept": "application/vnd.github+json", **_github_headers()},
+                 params={"until": until, "per_page": 1}).json()
+        return c[0]["sha"]
+    except (requests.RequestException, ValueError, LookupError, TypeError):
+        return None
+
+
+def feed_entries_before(captured: str, repo: str = "public-transport/transitous") -> Dict:
+    """Feed-list entries at the newest commit FEED_LIST_WINDOW before `captured`:
+    {"time", "commit", "entries", "broken_regions"} or {"time", "commit", "error"}."""
+    when = (_utc(captured) - FEED_LIST_WINDOW).strftime("%Y-%m-%dT%H:%M:%SZ")
+    out: Dict = {"time": when, "commit": latest_commit(repo, when)}
+    regions = _read_feed_regions(out["commit"], repo, out)
+    if regions is not None:
+        out["entries"] = _entries_by_file(regions)
+        out["broken_regions"] = sorted(r for r, v in regions.items() if v is None)
+    return out
+
+
+def _use_state(entries: List[Dict], kinds: Dict) -> str:
+    """'absent' (no entry gives the file name), 'unused' (every entry is skipped or gives no
+    timetable file), or 'used' (an entry may give the file: active, or of unknown kind)."""
+    if not entries:
+        return "absent"
+    return "used" if any(not e.get("skip") and source_kind(e, kinds) != "none" for e in entries) else "unused"
+
+
+def mark_unchanged(feeds: List[Dict], now: Dict, before: Dict) -> None:
+    """Set feed["unchanged_in_window"]: True if the file was unused in the same way (absent from the
+    feed list, or present with every entry skipped or without a timetable) at the capture commit
+    and at the commit FEED_LIST_WINDOW earlier. A source skipped, removed or added only recently
+    may still be in the import that the routers serve, so its file is kept. Edits that do not
+    change this, such as a new skip reason or URL, do not count. Registry kinds are those at the
+    capture time for both commits."""
+    kinds = now.get("registry") or {}
+    broken = set(now.get("broken_regions") or []) | set(before.get("broken_regions") or [])
+    for feed in feeds:
+        name = feed.get("archive_filename") or feed.get("filename", "")
+        if not ("entries" in now and "entries" in before) or name.split("_", 1)[0] in broken:
+            feed["unchanged_in_window"] = False
+            continue
+        state = _use_state(now["entries"].get(name, []), kinds)
+        feed["unchanged_in_window"] = state != "used" and state == _use_state(before["entries"].get(name, []), kinds)
+
+
+def transitous_feed_status(commit: Optional[str], captured: Optional[str] = None,
+                           repo: str = "public-transport/transitous", kinds: Optional[Dict] = None) -> Dict:
+    """Status of every Transitous timetable source at `commit`, keyed by the file name it produces.
+
+    Reads feeds/*.json from the commit's source archive. Transitous names each file
+    <region>_<source name>.<spec>.zip with the spec written in feeds/*.json (default gtfs), before
+    it resolves registry sources (src/fetch.py). Returns {"commit", "files", "broken_regions",
+    "registry"} or {"commit", "error"}. A region file that does not parse or has the wrong shape
+    is listed in "broken_regions"; its files get no status, so they are never left out.
+    """
+    out: Dict = {"commit": commit}
+    regions = _read_feed_regions(commit, repo, out)
+    if regions is None:
+        return out
+    if kinds is None:
+        ids = [s for v in regions.values() if v for s in v]
+        kinds = registry_kinds(captured or "", {str(s.get("mdb-id")) for s in ids if s.get("type") == "mobility-database"},
+                               {str(s.get("transitland-atlas-id")) for s in ids if s.get("type") == "transitland-atlas"})
+    raw = _entries_by_file(regions)
+    entries = {name: [(s, source_kind(s, kinds)) for s in sources] for name, sources in raw.items()}
+    files = {}
+    for name, items in entries.items():
+        status = _file_status(items)
+        if status is not None:
+            files[name] = status
+    out["files"] = files
+    out["entries"] = raw
+    out["broken_regions"] = sorted(r for r, v in regions.items() if v is None)
+    # Everything needed to replay the classification: registry revisions and the kinds of the
+    # referenced IDs (small: only IDs that Transitous uses)
+    out["registry"] = kinds
+    return out
+
+
+def _utc(value: str) -> datetime:
+    """ISO time ('...Z' or with offset) as an aware UTC datetime."""
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+
+
+def _http_time(value: str) -> str:
+    """HTTP date (RFC 7231; a date without a zone is taken as UTC) as UTC ISO."""
+    import email.utils
+    dt = email.utils.parsedate_to_datetime(value)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def license_list_time(license_origin: Optional[str], response_last_modified: Optional[str],
+                      is_copy: bool = False) -> Optional[str]:
+    """When the licence list was written (UTC ISO), or None if unknown.
+
+    For a copy (--license-origin names another file), only the "(Last-Modified ...)" note of the
+    origin counts: the copy's own server time says when the copy was made. Otherwise the
+    Last-Modified header of the response that returned the bytes. The directory listing is not
+    used: it may describe another copy of the file. A note that does not parse gives None.
+    """
+    m = re.search(r"Last-Modified:?\s+([^)]+)\)", license_origin or "")
+    value = m.group(1) if m else (None if is_copy else response_last_modified)
+    if not value:
+        return None
+    try:
+        return _http_time(value.strip())
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
+# A licence list older than this (relative to the capture time) may miss files that Transitous
+# added and dropped in between; Transitous rewrites license.json about once a day
+MAX_LICENSE_AGE = timedelta(hours=48)
+
+
+def motis_config_paths(config_url: str) -> Dict:
+    """Timetable files that the Transitous MOTIS configuration at `config_url` imports:
+    {"source", "paths"} if it was read, {"source", "error"} if not (HTTP 404 means the source
+    has none, as on raw mirror snapshots)."""
+    import yaml
+    out: Dict = {"source": config_url}
+    try:
+        r = requests.get(config_url, timeout=60, headers=HTTP_HEADERS)
+        if r.status_code == 404:
+            out["error"] = "no config.yml in the source"
+            return out
+        r.raise_for_status()
+        datasets = (yaml.safe_load(r.content) or {}).get("timetable", {}).get("datasets") or {}
+        out["paths"] = sorted({d["path"] for d in datasets.values() if isinstance(d, dict) and d.get("path")})
+    except (requests.RequestException, yaml.YAMLError, AttributeError, TypeError) as e:
+        out["error"] = f"{type(e).__name__}: {str(e)[:150]}"
+    return out
+
+
+def split_unused(feeds: List[Dict]) -> tuple:
+    """(kept, left_out): a file is left out only when the Transitous records agree that it was
+    not used: its source is skipped or gone from the feed list, and has been for FEED_LIST_WINDOW
+    (mark_unchanged), and license.json does not list it. A file that the MOTIS configuration of the
+    source names (in_motis_config) and files with unknown status are always kept."""
+    def unused(f: Dict) -> bool:
+        return (f.get("transitous_status") in ("skipped", "not_in_feed_list") and not f.get("in_license_list")
+                and f.get("unchanged_in_window") is True and not f.get("in_motis_config"))
+    return [f for f in feeds if not unused(f)], [f for f in feeds if unused(f)]
+
+
+def apply_feed_status(feeds: List[Dict], status: Dict) -> None:
+    """Set the feed-list columns on each feed; all empty when the feed list is unknown."""
+    files = status.get("files")
+    for feed in feeds:
+        name = feed.get("archive_filename") or feed.get("filename", "")
+        entry = (files or {}).get(name) or {}
+        known = files is not None and name.split("_", 1)[0] not in status.get("broken_regions", [])
+        feed["transitous_status"] = entry.get("transitous_status", "not_in_feed_list" if known else "")
+        for key in ("skip_reason", "source_type", "registry_id"):
+            feed[key] = entry.get(key, "")
+
+
 VARIANT_DESCRIPTIONS = {
     "processed": (
         "This snapshot contains processed feeds prepared by Transitous "
@@ -134,6 +517,12 @@ def get_shard_name(country_code: str) -> str:
     return f"feeds_{char}.zip" if "a" <= char <= "z" else "feeds_misc.zip"
 
 
+def shard_of(feed: Dict) -> str:
+    """Shard file of a feed, from its country code (feeds_misc.zip if it has none)."""
+    iso = feed.get('country_code', 'misc')
+    return get_shard_name(iso.split('-')[0] if iso else 'misc')
+
+
 def parse_http_date(date_str: str) -> Optional[tuple[int, int, int, int, int, int]]:
     """Parse HTTP date string (e.g. '30-Dec-2025 19:56') into a time tuple for zipfile."""
     if not date_str:
@@ -147,7 +536,8 @@ def parse_http_date(date_str: str) -> Optional[tuple[int, int, int, int, int, in
         return None
 
 
-def download_file(url: str, dest_path: Path, retries: int = 8, progress: bool = False) -> Optional[str]:
+def download_file(url: str, dest_path: Path, retries: int = 8, progress: bool = False,
+                  info: Optional[Dict] = None) -> Optional[str]:
     """
     Download a file, resuming with HTTP Range requests after a broken
     connection, and return its SHA-256 (None if it never completes).
@@ -160,6 +550,9 @@ def download_file(url: str, dest_path: Path, retries: int = 8, progress: bool = 
     Last-Modified) of the first response, so a file that changed on the
     server between attempts is downloaded again from the start (HTTP 200)
     instead of joining an old start to a new end.
+
+    If `info` is a dict, it receives the Last-Modified header of the full (HTTP 200)
+    response that the stored bytes start with, as info["last_modified"].
     """
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     if dest_path.exists():
@@ -198,6 +591,8 @@ def download_file(url: str, dest_path: Path, retries: int = 8, progress: bool = 
                     etag = response.headers.get("etag", "")
                     validator = (etag if etag and not etag.startswith("W/")
                                  else response.headers.get("last-modified"))
+                    if info is not None:
+                        info["last_modified"] = response.headers.get("last-modified")
                 with open(dest_path, "ab" if have else "wb") as f:
                     for chunk in response.iter_content(chunk_size=1 << 16):
                         if chunk:
@@ -311,11 +706,13 @@ def generate_license_md(path: Path, feeds: list, provenance: Optional[Dict] = No
 
 
 
-def read_bytes(source: str) -> bytes:
-    """Read a local path or an http(s) URL."""
+def read_bytes(source: str, info: Optional[Dict] = None) -> bytes:
+    """Read a local path or an http(s) URL; `info` receives the URL's Last-Modified header."""
     if source.startswith(("http://", "https://")):
         response = requests.get(source, timeout=120, headers=HTTP_HEADERS)
         response.raise_for_status()
+        if info is not None:
+            info["last_modified"] = response.headers.get("Last-Modified")
         return response.content
     return Path(source).read_bytes()
 
@@ -413,15 +810,32 @@ def process_shard(
         url_filename = urllib.parse.unquote(feed.get('filename') or feed['url'].split('/')[-1])
         dest_path = temp_dir / url_filename
 
-        checksum = download_file(feed['url'], dest_path)
+        info: Dict = {}
+        checksum = download_file(feed['url'], dest_path, info=info)
         expected = feed.get('listing_size')
+        changed = False
         if checksum and expected is not None and dest_path.stat().st_size != expected:
             # A truncated download would otherwise pass every later hash check
             if verbose:
                 print(f"⚠ {url_filename}: got {dest_path.stat().st_size} bytes, listing says {expected}; retrying")
-            checksum = download_file(feed['url'], dest_path)
-            # Still different but complete per Content-Length: the file changed on the
-            # server after the listing was read (happens on the live API); keep it
+            info = {}
+            checksum = download_file(feed['url'], dest_path, info=info)
+            # The file changed on the server after the listing was read (happens on the live
+            # API), even if the retry has the listed size again: keep the new file
+            changed = True
+        if checksum:
+            # source_last_modified is the time of the stored bytes: the Last-Modified of the response
+            # (equal to the listing minute for an unchanged file), else the listing time; unknown
+            # if the file changed and the server gave no time
+            try:
+                header = datetime.strptime(_http_time(info.get('last_modified') or ''),
+                                           "%Y-%m-%dT%H:%M:%SZ").strftime("%d-%b-%Y %H:%M")
+            except (TypeError, ValueError):
+                header = None
+            if header and header != feed.get('source_last_modified'):
+                feed = {**feed, 'source_last_modified': header}
+            elif changed and not header:
+                feed = {**feed, 'source_last_modified': None}
         if checksum:
             meta = feed.copy()
             meta['checksum'] = checksum
@@ -468,6 +882,7 @@ def download_all_feeds(
     max_workers: int = 4,
     license_origin: Optional[str] = None,
     config_base_url: Optional[str] = None,
+    allow_missing_feed_status: bool = False,
 ) -> tuple[int, int]:
     """
     Download all allowed GTFS feeds to a local directory.
@@ -519,12 +934,53 @@ def download_all_feeds(
                                          (("country", country), ("shard", shard_filter), ("limit", limit)) if v),
     }
 
-    # Capture time: the end of the snapshot day for a dated snapshot, else now
-    if snapshot_date and snapshot_date < datetime.now().strftime('%Y-%m-%d'):
+    # Capture time: a dated mirror directory records when it was written (commits merged
+    # later that day were not yet in use); else the end of a past snapshot day (UTC); else now
+    try:
+        mirror_time = mirror_capture_time(base_url)
+    except requests.RequestException as e:
+        print(f"❌ Could not read the mirror listing for the capture time: {e}")
+        return 0, 0
+    if mirror_time:
+        captured = mirror_time
+    elif snapshot_date and snapshot_date < datetime.now(timezone.utc).strftime('%Y-%m-%d'):
         captured = f"{snapshot_date}T23:59:59Z"
     else:
-        captured = datetime.now().astimezone().isoformat(timespec="seconds")
+        captured = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    provenance["captured_before"] = captured
     provenance["software"] = software_state(captured, variant)
+    # Status of each source in the Transitous feed list at that commit (catalog.csv
+    # columns transitous_status and skip_reason)
+    feed_status = transitous_feed_status((provenance["software"].get("transitous") or {}).get("commit"), captured)
+    provenance["feed_list"] = {k: v for k, v in feed_status.items() if k not in ("files", "entries")}
+    # The feed list a week earlier: a file is left out only if its entries did not change since
+    before = feed_entries_before(captured) if "files" in feed_status else {}
+    if before:
+        provenance["feed_list_before"] = {k: v for k, v in before.items() if k != "entries"}
+    if before.get("error") and not (allow_missing_feed_status or dry_run):
+        print(f"❌ Could not read the Transitous feed list of {before['time']}: {before['error']}. "
+              "Retry later, or pass --allow-missing-feed-status to keep every file.")
+        return 0, 0
+    registry_errors = (feed_status.get("registry") or {}).get("errors") or []
+    if "files" in feed_status and registry_errors and not (allow_missing_feed_status or dry_run):
+        # Unread registries would turn many statuses into "unknown" without notice
+        print(f"❌ Could not read a feed registry: {'; '.join(registry_errors)}. Retry later (set GITHUB_TOKEN "
+              "to avoid the GitHub rate limit), or pass --allow-missing-feed-status.")
+        return 0, 0
+    if dry_run and not allow_missing_feed_status:
+        if "files" in feed_status and registry_errors:
+            print(f"⚠ Could not read a feed registry ({'; '.join(registry_errors)}); a real build would stop here.")
+        if before.get("error"):
+            print(f"⚠ Could not read the earlier feed list ({before['error']}); a real build would stop here.")
+    if "files" in feed_status:
+        provenance["feed_list"]["sources"] = len(feed_status["files"])
+    elif dry_run and not allow_missing_feed_status:
+        print(f"⚠ Transitous feed list unavailable ({feed_status.get('error')}); a real build would stop here.")
+    elif not allow_missing_feed_status:
+        # Without the feed list, catalog.csv would lack transitous_status for good
+        print(f"❌ Could not read the Transitous feed list: {feed_status.get('error')}. "
+              "Retry later, or pass --allow-missing-feed-status to build without the status columns.")
+        return 0, 0
 
     if verbose:
         print(f"Discovering feeds in {base_url} ({variant}); licence list: {license_source}")
@@ -533,13 +989,25 @@ def download_all_feeds(
         # Phase 1: Discovery & Enrichment
         html = fetch_directory_index(base_url)
         discovered_files = parse_directory_listing(html)
-        license_bytes = read_bytes(license_source)
+        license_info: Dict = {}
+        license_bytes = read_bytes(license_source, license_info)
         import json
         license_data = json.loads(license_bytes)
         provenance["license_sha256"] = hashlib.sha256(license_bytes).hexdigest()
+        # An empty or wrong-shaped licence list would make every file look unlisted
+        if not (isinstance(license_data, list) and license_data
+                and all(isinstance(e, dict) for e in license_data)
+                and any(e.get("filename") for e in license_data)):
+            raise ValueError(f"{license_source} is not a non-empty Transitous licence list")
+        provenance["license_time"] = license_list_time(license_origin, license_info.get("last_modified"),
+                                                       is_copy=license_origin != license_source)
 
-        # Get allowed feeds from license.json as baseline
+        # Get allowed feeds from license.json as baseline. Entries without a source URL still
+        # count as listed: membership comes from the file names alone.
         allowed_feeds_baseline = get_allowed_feeds(license_data)
+        have = {f.get("filename") for f in allowed_feeds_baseline}
+        allowed_feeds_baseline += [dict(e) for e in license_data
+                                   if e.get("filename") and e.get("filename") not in have]
 
         # Enrich discovered files with baseline metadata
         all_feeds = enrich_file_metadata(discovered_files, allowed_feeds_baseline, base_url=base_url)
@@ -562,15 +1030,58 @@ def download_all_feeds(
                f.get('country_code', '').upper().startswith(f"{country}-")
         ]
     
+    # Files that Transitous did not use on the capture date are listed in not_archived.csv,
+    # not stored. Two independent signals must agree: the feed list (source skipped or gone)
+    # and the licence list that the Transitous import wrote (file not listed). With an
+    # unreadable feed list (--allow-missing-feed-status) every file is kept.
+    apply_feed_status(all_feeds, feed_status)
+    mark_unchanged(all_feeds, feed_status, before)
+    # The MOTIS configuration of the import, where the source has one (processed snapshots and
+    # the live API): a file it names is kept whatever the feed list says
+    motis = motis_config_paths(f"{config_base_url or base_url}config.yml")
+    provenance["motis_config"] = {k: (len(v) if k == "paths" else v) for k, v in motis.items()}
+    for f in all_feeds:
+        f["in_motis_config"] = (f.get("archive_filename") or f.get("filename", "")) in set(motis.get("paths") or [])
+    lic_time = provenance.get("license_time")
+    if "files" not in feed_status:
+        provenance["exclusion"] = {"applied": False, "reason": "the Transitous feed list could not be read"}
+    elif "entries" not in before:
+        provenance["exclusion"] = {"applied": False, "reason": (
+            "the Transitous feed list of a week before the capture could not be read")}
+    elif registry_errors:
+        provenance["exclusion"] = {"applied": False, "reason": (
+            f"a feed registry could not be read ({'; '.join(registry_errors)})")}
+    elif not lic_time:
+        provenance["exclusion"] = {"applied": False, "reason": "the time of the licence list is unknown"}
+    elif _utc(lic_time) > _utc(captured):
+        provenance["exclusion"] = {"applied": False, "reason": (
+            f"the licence list ({lic_time}) is newer than the capture time ({captured}), so it may "
+            "not show which files Transitous used on the capture date")}
+    elif _utc(captured) - _utc(lic_time) > MAX_LICENSE_AGE:
+        provenance["exclusion"] = {"applied": False, "reason": (
+            f"the licence list ({lic_time}) is more than two days older than the capture time ({captured}), "
+            "so it may not show which files Transitous used on the capture date")}
+    else:
+        provenance["exclusion"] = {"applied": True, "reason": (
+            f"licence list of {lic_time}, Transitous feed list at the capture time {captured} "
+            f"and at {before['time']}")}
+    if provenance["exclusion"]["applied"]:
+        all_feeds, not_archived = split_unused(all_feeds)
+    else:
+        not_archived = []
+        if verbose:
+            print(f"ℹ No files left out: {provenance['exclusion']['reason']}")
+    if shard_filter:   # a partial test build lists only the left-out files of its own shard
+        not_archived = [f for f in not_archived if shard_of(f) == shard_filter]
+    provenance["files_not_archived"] = len(not_archived)
+
     if verbose:
         print(f"Found {len(all_feeds)} feeds discovered for archival")
     
     # Group feeds by shard
     shards = {}
     for feed in all_feeds:
-        iso = feed.get('country_code', 'misc')
-        country_part = iso.split('-')[0] if iso else 'misc'
-        shard = get_shard_name(country_part)
+        shard = shard_of(feed)
         
         # Filter by shard if requested
         if shard_filter and shard != shard_filter:
@@ -629,6 +1140,11 @@ def download_all_feeds(
                 break
         shards = limited_shards
 
+    if country or shard_filter or limit:
+        # files_in_listing and files_not_in_license_list count the whole source server;
+        # this counts the files that the partial build's filters selected (after --limit)
+        provenance["files_in_partial_scope"] = len(not_archived) + sum(len(v) for v in shards.values())
+
     # Using ThreadPoolExecutor for shard-level parallelism
     # Max workers set to 4 to avoid overwhelming the server/disk
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
@@ -654,6 +1170,7 @@ def download_all_feeds(
 
     provenance["feeds_archived"] = success_count
     metadata.write_catalog(output_dir / "catalog.csv", downloaded_feeds_metadata)
+    metadata.write_not_archived(output_dir / "not_archived.csv", not_archived)
     generate_license_md(output_dir / "01_LICENSE.md", downloaded_feeds_metadata, provenance=provenance)
     metadata.write_all(output_dir, provenance)
     if verbose:
@@ -749,6 +1266,13 @@ def main():
         help="Original URL and Last-Modified time of a local --license-json file, for example 'https://api.transitous.org/gtfs/license.json (Last-Modified Mon, 30 Nov 2026 03:08:48 GMT)'."
     )
     parser.add_argument(
+        "--allow-missing-feed-status",
+        action="store_true",
+        help="Build even if the Transitous feed list (feeds/*.json) or a feed registry (Mobility Database, "
+             "Transitland Atlas) cannot be read; the affected status columns then stay empty and no file is left out "
+             "on that basis."
+    )
+    parser.add_argument(
         "--workers",
         type=int,
         default=None,
@@ -793,6 +1317,7 @@ def main():
         max_workers=workers,
         license_origin=args.license_origin,
         config_base_url=config_base_url,
+        allow_missing_feed_status=args.allow_missing_feed_status,
     )
     if failed:
         print(f"❌ {failed} feeds failed to download; the package is incomplete.")

@@ -218,7 +218,11 @@ def build_metadata(prov: Dict, summary: Dict, companion_doi: Optional[str] = Non
         f"<code>{html.escape(prov['license_source'])}</code>. "
         f"{summary['unlisted']} files do not appear in <code>license.json</code>, and "
         f"{summary['no_license']} feeds state no licence. "
-        f"Read <code>00_README.md</code> for provenance, caveats, and download commands.</p>"
+        + (f"{prov['files_not_archived']} files that Transitous did not use on the capture date are left out "
+           "and listed in <code>not_archived.csv</code>. " if prov.get("files_not_archived") else "")
+        + (f"No files are left out, because {html.escape((prov.get('exclusion') or {}).get('reason', ''))}. "
+           if (prov.get("exclusion") or {}).get("applied") is False else "")
+        + f"Read <code>00_README.md</code> for provenance, caveats, and download commands.</p>"
     )
     scope = (f"This version contains {summary['feeds']:,} timetable feeds ({summary['gtfs']:,} GTFS, "
              f"{summary['netex']:,} NeTEx) from {summary['countries']} countries, captured on "

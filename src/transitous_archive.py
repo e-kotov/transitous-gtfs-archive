@@ -185,6 +185,7 @@ def select(rows, args):
     box = [float(x) for x in args.bbox.split(",")] if args.bbox else None
     if box and len(box) != 4:
         sys.exit("--bbox needs four numbers: min_lon,min_lat,max_lon,max_lat")
+    unknown = 0   # feeds that --bbox or --active-on cannot judge (no stops or dates, e.g. NeTEx)
     for row in rows:
         name = row["archive_filename"]
         if countries and row["region_code"].split("-")[0].upper() not in countries \
@@ -200,12 +201,20 @@ def select(rows, args):
             hay = " ".join(row.get(k, "") for k in ("archive_filename", "feed_name", "publisher_name")).lower()
             if args.search.lower() not in hay:
                 continue
+        if box and not all(row.get(k) for k in ("min_lon", "min_lat", "max_lon", "max_lat")):
+            unknown += 1
+            continue
         if box and not _intersects(row, box):
             continue
-        if args.active_on and not (row["service_start"] and row["service_end"]
-                                   and row["service_start"] <= args.active_on <= row["service_end"]):
+        if args.active_on and not (row.get("service_start") and row.get("service_end")):
+            unknown += 1
+            continue
+        if args.active_on and not (row["service_start"] <= args.active_on <= row["service_end"]):
             continue
         out.append(row)
+    if unknown:
+        print(f"Note: {unknown} feeds have no stop coordinates or service dates (for example NeTEx feeds), so "
+              "--bbox or --active-on left them out. Select them with --country, --region or --feed.", file=sys.stderr)
     return out
 
 

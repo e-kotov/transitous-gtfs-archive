@@ -68,10 +68,31 @@ CATALOG_FIELDS = [
      "Upstream URL from which Transitous downloads the feed. Access-key query values such as api_key "
      "or token are replaced with REDACTED. The file license.json keeps the URLs as Transitous published them.", {}),
     ("source_last_modified", "datetime", "sc:DateTime",
-     "UTC timestamp when the file last changed in the source directory listing, at minute precision.", {}),
+     "UTC timestamp when the file last changed in the source directory listing, at minute precision. If the "
+     "file changed on the server while the archiver read it, the Last-Modified time of the downloaded file, or "
+     "empty if the server gave none.", {}),
     ("in_license_list", "boolean", "sc:Boolean",
      "True when the snapshot's license.json lists the file, and false otherwise. Unlisted files have no "
-     "attribution metadata; most belong to sources that Transitous disabled or removed.", {"required": True}),
+     "attribution metadata.", {"required": True}),
+    ("transitous_status", "string", "sc:Text",
+     "Status of the feed's source in the Transitous feed list (feeds/*.json) at the Transitous commit "
+     "of the capture date: active, skipped, or not_in_feed_list. Empty when the status is unknown: the feed "
+     "list or a feed registry could not be read, the region's file in the feed list did not parse, or a "
+     "Mobility Database or Transitland ID is missing from its registry. When the version applies the rule "
+     "(transitous_snapshot.exclusion in datapackage.json), files that are skipped or not in the feed list, and "
+     "were so in the same way seven days earlier, are not named in the MOTIS config.yml, and are also missing from "
+     "license.json are listed in "
+     "not_archived.csv instead of being archived.", {}),
+    ("skip_reason", "string", "sc:Text",
+     "Reason that Transitous gives for a skipped source, such as 'Feed is expired according to metadata'.", {}),
+    ("source_type", "string", "sc:Text",
+     "How Transitous finds the feed: http or ftp (direct URL), mobility-database (Mobility Database ID), "
+     "or transitland-atlas (Transitland feed ID). Empty for files that are not in the feed list, and when the "
+     "feed list or the region's file in it could not be read.", {}),
+    ("registry_id", "string", "sc:Text",
+     "Feed ID in the Mobility Database (such as mdb-1847, tld-767, jbda-...) or in the Transitland Atlas "
+     "(such as f-dqc-wmata~bus), when Transitous takes the feed from one of these registries. Use it to look up "
+     "the registry's version history and checks of the feed.", {}),
     ("parse_status", "string", "sc:Text",
      "Value ok when the archiver read the GTFS tables. Otherwise, this field gives the reason "
      "(such as not_parsed_netex, bad_zip, or missing_stops_txt) and the statistics columns stay empty.", {"required": True}),
@@ -101,6 +122,7 @@ FILE_DESCRIPTIONS = {
     "00_README.md": "Overview of the version, download commands, provenance, caveats, and citation.",
     "01_LICENSE.md": "Per-feed licence and attribution statements generated from license.json.",
     "catalog.csv": "One row per feed with its shard, byte range, SHA-256, licence, source URL, and GTFS statistics.",
+    "not_archived.csv": "Files on the source server that this version leaves out because Transitous did not use them on the capture date (skipped sources, or files of removed sources), with the reason.",
     "license.json": "Unchanged copy of the Transitous licence and attribution list for this snapshot (CC0 1.0, Transitous).",
     "datapackage.json": "Frictionless Data Package v2 descriptor containing the catalog.csv table schema and snapshot provenance.",
     "croissant.json": "Croissant 1.1 JSON-LD dataset description for the version and catalog.csv.",
@@ -173,6 +195,10 @@ def catalog_row(feed: Dict) -> Dict[str, str]:
         "source_url": redact_url(feed.get("source", "")) if feed.get("in_license_list") else "",
         "source_last_modified": iso_listing_time(feed.get("source_last_modified")),
         "in_license_list": "true" if feed.get("in_license_list") else "false",
+        "transitous_status": feed.get("transitous_status", "") or "",
+        "skip_reason": feed.get("skip_reason", "") or "",
+        "source_type": feed.get("source_type", "") or "",
+        "registry_id": feed.get("registry_id", "") or "",
     }
     for key in ("parse_status", "service_start", "service_end", "agency_count", "route_count",
                 "trip_count", "stop_count", "min_lon", "min_lat", "max_lon", "max_lat"):
@@ -185,6 +211,47 @@ def write_catalog(path: Path, feeds: List[Dict]) -> None:
     rows = sorted((catalog_row(f) for f in feeds if f.get("checksum")), key=lambda r: r["archive_filename"])
     with open(path, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=CATALOG_COLUMNS, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+NOT_ARCHIVED_COLUMNS = ["archive_filename", "transitous_status", "skip_reason", "source_type", "registry_id",
+                        "source_last_modified", "listing_size", "in_license_list"]
+
+
+def not_archived_fields() -> List[tuple]:
+    """(name, Data Package type, Croissant type, description) of the not_archived.csv columns;
+    columns shared with catalog.csv use its definition."""
+    catalog = {f[0]: f for f in CATALOG_FIELDS}
+    out = []
+    for n in NOT_ARCHIVED_COLUMNS:
+        if n == "listing_size":
+            out.append((n, "integer", "sc:Integer", "File size in bytes from the source directory listing."))
+        elif n == "source_last_modified":
+            out.append((n, "datetime", "sc:DateTime",
+                        "UTC timestamp when the file last changed, from the source directory listing (the file "
+                        "was not downloaded)."))
+        elif n == "archive_filename":
+            out.append((n, "string", "sc:Text", "File name on the source server."))
+        else:
+            out.append(catalog[n][:4])
+    return out
+
+
+def write_not_archived(path: Path, feeds: List[Dict]) -> None:
+    """Files on the server that this version leaves out because Transitous did not use them."""
+    rows = sorted(({
+        "archive_filename": f.get("archive_filename") or f.get("filename", ""),
+        "transitous_status": f.get("transitous_status", ""),
+        "skip_reason": f.get("skip_reason", ""),
+        "source_type": f.get("source_type", ""),
+        "registry_id": f.get("registry_id", ""),
+        "source_last_modified": iso_listing_time(f.get("source_last_modified")),
+        "listing_size": "" if f.get("listing_size") is None else str(f.get("listing_size")),
+        "in_license_list": "true" if f.get("in_license_list") else "false",
+    } for f in feeds), key=lambda r: r["archive_filename"])
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=NOT_ARCHIVED_COLUMNS, lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
 
@@ -278,6 +345,23 @@ def write_datapackage(directory: Path, prov: Dict, ids: Optional[Dict] = None) -
             "licenses": [{"name": "various", "path": "01_LICENSE.md",
                           "title": "Each feed keeps the licence stated by its publisher; some feeds state no licence."}],
         })
+    if (directory / "not_archived.csv").exists():
+        resources.append({
+            "name": "not-archived",
+            "type": "table",
+            "path": "not_archived.csv",
+            "format": "csv",
+            "mediatype": "text/csv",
+            "encoding": "utf-8",
+            "description": FILE_DESCRIPTIONS["not_archived.csv"],
+            "hash": "sha256:" + sha256_file(directory / "not_archived.csv"),
+            "bytes": (directory / "not_archived.csv").stat().st_size,
+            "licenses": [{"name": METADATA_LICENSE, "path": "https://creativecommons.org/publicdomain/zero/1.0/"}],
+            "schema": {"fields": [
+                {"name": n, "type": t, "description": d, **({"format": "%Y-%m-%dT%H:%M:%SZ"} if t == "datetime" else {})}
+                for n, t, _, d in not_archived_fields()],
+                "primaryKey": ["archive_filename"], "missingValues": [""]},
+        })
     for extra, mediatype in (("license.json", "application/json"), ("config.yml", "application/yaml"),
                              ("transitous_scripts.zip", "application/zip")):
         if (directory / extra).exists():
@@ -368,6 +452,14 @@ def write_croissant(directory: Path, prov: Dict, ids: Optional[Dict] = None) -> 
             "contentUrl": _file_url(ids, shard), "encodingFormat": "application/zip",
             "contentSize": f"{(directory / shard).stat().st_size} B", "sha256": sha256_file(directory / shard),
         })
+    if (directory / "not_archived.csv").exists():
+        distribution.append({
+            "@type": "cr:FileObject", "@id": "not_archived.csv", "name": "not_archived.csv",
+            "description": FILE_DESCRIPTIONS["not_archived.csv"],
+            "contentUrl": _file_url(ids, "not_archived.csv"), "encodingFormat": "text/csv",
+            "contentSize": f"{(directory / 'not_archived.csv').stat().st_size} B",
+            "sha256": sha256_file(directory / "not_archived.csv"),
+        })
     distribution.append({
         "@type": "cr:FileSet", "@id": "feeds", "name": "feeds",
         "description": "Unchanged GTFS and NeTEx feed files stored inside the ZIP shards.",
@@ -421,7 +513,14 @@ def write_croissant(directory: Path, prov: Dict, ids: Optional[Dict] = None) -> 
             "description": "One row per feed file in this version.",
             "key": {"@id": "catalog/archive_filename"},
             "field": fields,
-        }],
+        }] + ([{
+            "@type": "cr:RecordSet", "@id": "not_archived", "name": "not_archived",
+            "description": "One row per file on the source server that this version leaves out.",
+            "key": {"@id": "not_archived/archive_filename"},
+            "field": [{"@type": "cr:Field", "@id": f"not_archived/{n}", "name": n, "description": d, "dataType": t,
+                       "source": {"fileObject": {"@id": "not_archived.csv"}, "extract": {"column": n}}}
+                      for n, _, t, d in not_archived_fields()],
+        }] if (directory / "not_archived.csv").exists() else []),
     }
     if s["bbox"]:
         w, so, e, n = s["bbox"]
