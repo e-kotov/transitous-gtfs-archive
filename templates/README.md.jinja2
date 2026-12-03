@@ -1,40 +1,68 @@
+{#- One template for both records. Each record describes itself first, then the other record. -#}
+{%- macro where(v) -%}
+{%- if p.variant == v %}this record{% elif ids.companion_doi %}a separate Zenodo record, [{{ ids.companion_doi }}](https://doi.org/{{ ids.companion_doi }}){% else %}a separate Zenodo record; search Zenodo for "Transitous GTFS and NeTEx Archive"{% endif -%}
+{%- endmacro -%}
+{%- set unprocessed -%}
+- **Unprocessed source feeds** ({{ where("raw") }}) come from <https://api.transitous.org/source-data/raw/>. Transitous stores these files as it downloaded them from the publishers. Transitous does not clean or change these files.
+{%- endset -%}
+{%- set processed -%}
+- **Processed feeds** ({{ where("processed") }}) come from <https://api.transitous.org/gtfs/>. Transitous repairs CSV quoting in some feeds. Then it cleans most GTFS feeds with [gtfsclean](https://github.com/public-transport/gtfsclean), a fork of gtfstidy. By default, gtfsclean repairs the ZIP structure, checks for stops at `(0, 0)` coordinates and removes trips with unrealistic speeds. Settings for single feeds can also remove invalid entries, shapes, or agencies that another feed already covers. NeTEx feeds and feeds with `use-gtfsclean: false` (for example GTFS-Flex feeds) skip gtfsclean. Each processed version states the newest gtfsclean commit on its capture date.
+
+  Transitous uses the processed feeds for routing with [MOTIS](https://github.com/motis-project/motis) at <https://api.transitous.org>. MOTIS does not change the feed files. During the import, MOTIS applies the settings in `config.yml` and the Lua scripts in `transitous_scripts.zip` to its own copy of the data. To rebuild the timetable data of Transitous in MOTIS, use the processed feeds together with these two files.
+{%- endset -%}
 # {{ title }}
 
-{{ s.feeds }} public transport timetable feeds ({{ s.gtfs }} GTFS, {{ s.netex }} NeTEx) from {{ s.countries }} countries, as served by the [Transitous](https://transitous.org) project on **{{ p.snapshot_date }}**. {{ p.variant_description }}
+This archive keeps dated copies of the public transport timetables that [Transitous](https://transitous.org) collects from publishers worldwide. This version contains {{ "{:,}".format(s.feeds) }} timetable feeds ({{ "{:,}".format(s.gtfs) }} GTFS, {{ "{:,}".format(s.netex) }} NeTEx) from {{ s.countries }} countries, captured on **{{ p.snapshot_date }}**. Publishers usually delete old timetables when they publish new ones. With this archive, researchers can use the timetables of a past date again, for example to repeat a routing or accessibility analysis.
+
+This record contains the {{ "processed" if p.variant == "processed" else "unprocessed source" }} feeds. Each Zenodo version of this record contains one snapshot.
 {%- if ids.doi %}
 
-**DOI of this version:** [{{ ids.doi }}](https://doi.org/{{ ids.doi }}) · **all versions:** [{{ ids.concept_doi }}](https://doi.org/{{ ids.concept_doi }})
+**DOI of this version:** [{{ ids.doi }}](https://doi.org/{{ ids.doi }}) · **All versions:** [{{ ids.concept_doi }}](https://doi.org/{{ ids.concept_doi }})
 {%- endif %}
 
-Each version of this record is one dated snapshot. Use the version list on Zenodo, or the download client below, to get the timetables that were current at a given date.
+{% if p.variant == "processed" -%}
+## Processed and unprocessed feeds
+
+{{ processed }}
+{{ unprocessed }}
+{%- else -%}
+## Unprocessed and processed feeds
+
+{{ unprocessed }}
+{{ processed }}
+{%- endif %}
+
+Both records use the same file layout and the same download client.
 
 ## Quick start
 
-Get every German feed from the latest snapshot on or before a date, here this version's own date (Python 3.8 or newer, no extra packages):
+Download all German feeds from the latest snapshot on or before a date (Python 3.8 or newer, standard library only):
 
 ```sh
 python3 {{ client }} get --date {{ p.snapshot_date }} --country DE --out feeds/
 ```
 
-The client finds the right version, reads its `catalog.csv`, downloads **only the bytes of the selected feeds** (HTTP range requests, not whole shards) and checks each file's SHA-256. Other useful commands:
+The download client finds the matching version and reads its `catalog.csv`. The client downloads only the byte ranges of the selected feeds with HTTP Range requests and verifies the SHA-256 checksum of each file.
+
+Use these additional commands to inspect or select feeds:
 
 ```sh
-python3 {{ client }} versions                          # all snapshots with their dates
-python3 {{ client }} list --country CH                 # feeds in the latest snapshot
-python3 {{ client }} list --bbox 7.3,51.4,7.6,51.6     # feeds whose stops cover an area (lon/lat)
+python3 {{ client }} versions                          # list all snapshots and their dates
+python3 {{ client }} list --country CH                 # list feeds in the latest snapshot
+python3 {{ client }} list --bbox 7.3,51.4,7.6,51.6     # list feeds whose stops overlap a lon/lat box
 python3 {{ client }} get --feed de_DELFI --date {{ p.snapshot_date }}
-python3 {{ client }} get --active-on {{ p.snapshot_date }} --country AT   # feeds whose service period includes that day
+python3 {{ client }} get --active-on {{ p.snapshot_date }} --country AT   # download feeds active on this date
 ```
 
-Without Python, every feed can be fetched with plain `curl`: look up its `shard_file`, `offset` and `length` in `catalog.csv`, then
+You can also fetch any single feed without Python by using `curl`. Look up the feed's `shard_file`, `offset`, and `length` in `catalog.csv`, and then run:
 
 ```sh
 curl -L -r OFFSET-$((OFFSET+LENGTH-1)) -o FEED.zip "{{ ids.record_url or 'https://zenodo.org/records/RECORD' }}/files/SHARD?download=1"
 ```
 
-To download and verify the whole version (about {{ "%.1f" | format(s.bytes / 1e9) }} GB), run `python3 {{ client }} download-all --version {{ p.snapshot_date }}` (any system with Python 3.8+, including Windows) or `sh download_all.sh` (macOS, Linux; needs curl).
+To download and verify every file in this version (about {{ "%.1f" | format(s.bytes / 1e9) }} GB), run `python3 {{ client }} download-all --version {{ p.snapshot_date }}` on any operating system with Python 3.8 or newer. On macOS or Linux, you can also run `sh download_all.sh` (requires `curl`).
 
-## What is in a version
+## Files in this version
 
 | File | Content |
 |---|---|
@@ -42,54 +70,54 @@ To download and verify the whole version (about {{ "%.1f" | format(s.bytes / 1e9
 | `{{ name }}` | {{ description }} |
 {%- endfor %}
 
-Zenodo allows at most 100 files per record, so the feeds are grouped into shards by the first letter of their region code (`feeds_d.zip` holds Germany, Denmark and the other regions starting with d). A shard is a ZIP **without compression**: each feed inside is byte-for-byte the file Transitous served, and its position in the shard is recorded in `catalog.csv`. Unzipping a shard with any ZIP tool also works.
+Zenodo allows at most 100 files per record. The archiver therefore groups feeds into shards by the first letter of their region code. For example, `feeds_d.zip` holds feeds for Germany (`de`), Denmark (`dk`), and other regions starting with `d`. Each shard is an uncompressed ZIP file. Every feed inside a shard is byte-for-byte identical to the file that Transitous served, and `catalog.csv` records its exact byte offset and length. You can also extract a shard with any standard ZIP tool.
 
 ### catalog.csv
 
-One row per feed. Columns are defined in `datapackage.json` (Frictionless Data Package v2) and `croissant.json` (Croissant 1.1); in short:
+The file `catalog.csv` contains one row per feed. The files `datapackage.json` (Frictionless Data Package v2) and `croissant.json` (Croissant 1.1) define every column in machine-readable form. The columns fall into three groups:
 
-- **Locating the file:** `archive_filename` (stable across versions; use it to follow a feed over time), `shard_file`, `offset`, `length`, `sha256`.
-- **Attribution:** `feed_name`, `region_code`, `country_code`, `country_name`, `license_spdx`, `license_url`, `publisher_name`, `attribution_text` (credit lines or use conditions the publisher requires), `file_licenses` (licences of single files inside a feed, e.g. `shapes.txt: ODbL-1.0`), `source_url` (access keys replaced by `REDACTED`), `in_license_list`.
-- **Content summary, read from each GTFS feed:** `parse_status`, `service_start`, `service_end`, `agency_count`, `route_count`, `trip_count`, `stop_count`, and the stop bounding box `min_lon`, `min_lat`, `max_lon`, `max_lat` (WGS 84; for feeds with at least 1,000 stops the extreme 0.1% of coordinates at each end are ignored, smaller feeds are not trimmed). Service dates are as the publisher states them, including open-ended placeholders such as 2100-01-01. NeTEx feeds and feeds that cannot be read have `parse_status` other than `ok` and empty statistics.
+- **File location and checksum:** `archive_filename` (stable across versions to track a feed over time), `shard_file`, `offset`, `length`, and `sha256`.
+- **Attribution and source:** `feed_name`, `region_code`, `country_code`, `country_name`, `license_spdx`, `license_url`, `publisher_name`, `attribution_text` (credit lines or use conditions stated by the publisher), `file_licenses` (licences for single files inside a feed, such as `shapes.txt: ODbL-1.0`), `source_url` (with access-key query values replaced by `REDACTED`), and `in_license_list`.
+- **GTFS summary statistics:** `parse_status`, `service_start`, `service_end`, `agency_count`, `route_count`, `trip_count`, `stop_count`, and the stop bounding box `min_lon`, `min_lat`, `max_lon`, `max_lat` (WGS 84 degrees). For feeds with at least 1,000 located stops, the archiver ignores the extreme 0.1% of coordinates at each end to exclude misplaced stops; smaller feeds are not trimmed. Service dates reflect the publisher's values, including placeholders such as `2100-01-01`. NeTEx feeds and unreadable feeds have a `parse_status` value other than `ok` and empty statistics columns.
 
-In this version: {{ s.parsed }} of {{ s.feeds }} feeds parsed; service dates range from {{ s.service_start_min }} to {{ s.service_end_max }}.
+In this version, the archiver parsed {{ s.parsed }} of {{ s.feeds }} feeds. Recorded service dates range from {{ s.service_start_min }} to {{ s.service_end_max }}.
 
 ## Provenance
 
-- Feeds captured on {{ p.snapshot_date }} from `{{ p.source_url }}`.
+- The archiver captured these feeds on {{ p.snapshot_date }} from `{{ p.source_url }}`.
 {%- if "mirror.traines.eu" in p.source_url %}
-  This is a weekly mirror of the Transitous feed folder kept by a Transitous maintainer ([transitous#1617](https://github.com/public-transport/transitous/issues/1617)); this version was built from it on {{ p.archived_at[:10] }}.
+  That URL is a weekly mirror of the Transitous feed folder maintained by a Transitous contributor ([transitous#1617](https://github.com/public-transport/transitous/issues/1617)). The archiver built this version from the mirror on {{ p.archived_at[:10] }}.
 {%- endif %}
-- Licence list: `{{ p.license_source }}` (SHA-256 `{{ p.license_sha256 }}`), included unchanged as `license.json`.
-- `source_last_modified` is the time the file last changed on the Transitous server, so a feed can be older than the snapshot date.
-- Built by the open-source pipeline at <https://github.com/e-kotov/transitous-gtfs-archive>.
+- The file `license.json` is an unchanged copy of `{{ p.license_source }}` (SHA-256 `{{ p.license_sha256 }}`).
+- The column `source_last_modified` gives the UTC time when each file last changed on the source server. A feed can therefore be older than the snapshot date.
+- The open-source pipeline at <{{ repo_url }}> built this version.
 {%- if p.software %}
-- Software state on the capture date (the latest that can have been used; `transitous_snapshot.software` in `datapackage.json`):
+- Newest repository commit(s) on the capture date (recorded in `datapackage.json` under `transitous_snapshot.software`):
 {%- for name in ["transitous", "gtfsclean"] if p.software[name] %}
   {{ name }} {% if p.software[name].commit %}[`{{ p.software[name].commit[:7] }}`]({{ p.software[name].repository }}/commit/{{ p.software[name].commit }}) ({{ p.software[name].date[:10] }}){% else %}unknown (lookup failed){% endif %}{{ ";" if not loop.last else "." }}
 {%- endfor %}
-  Transitous re-processes a feed only when a new download arrives, so a feed may have been handled by an earlier state.
+  Each commit is the newest one that Transitous could have used on that date. Transitous updates a feed only when a new upstream download arrives, so an earlier commit may apply to older feeds.
 {%- endif %}
 
 ## Caveats
 
-{%- if p.variant == "processed" %}
-- **Processed feeds.** Transitous cleans feeds (gtfsclean/gtfstidy): invalid trips or agencies and parts already contained in other feeds may be removed, so a file need not cover its source's full area. Use all files of a region together. The companion record{% if ids.companion_doi %} ([{{ ids.companion_doi }}](https://doi.org/{{ ids.companion_doi }})){% endif %} holds the unprocessed feeds.
-{%- else %}
-- **Unprocessed feeds.** These are the files as Transitous downloaded them. They can overlap with each other and may contain errors that Transitous removes before routing. The companion record{% if ids.companion_doi %} ([{{ ids.companion_doi }}](https://doi.org/{{ ids.companion_doi }})){% endif %} holds the processed feeds.
+{% if p.variant == "processed" -%}
+- **Processed feeds can be incomplete.** Transitous removes agencies from some feeds when another feed already covers them. A processed feed therefore does not always cover the full area of its source. Use all feeds of a region together.
+{%- else -%}
+- **Unprocessed feeds can overlap and contain errors.** Two feeds can contain the same agency. A feed can contain GTFS errors that gtfsclean removes before routing.
 {%- endif %}
-- **{{ s.unlisted }} files are not in the snapshot's licence list** (`in_license_list = false`). Most belong to sources Transitous had disabled or removed but whose files were still on its server. They carry no attribution metadata here.
-- **{{ s.no_license }} feeds state no licence** (empty `license_spdx` and `license_url`). Check the publisher's terms before reuse.
-- GTFS-Realtime and GBFS feeds are not archived; only static timetables.
+- **Unlisted files:** {{ s.unlisted }} files do not appear in this snapshot's `license.json` (`in_license_list = false`). Most belong to sources that Transitous disabled or removed while the files remained on the server. Those rows have no attribution metadata.
+- **Feeds without a stated licence:** {{ s.no_license }} feeds have empty `license_spdx` and `license_url` values. Check the publisher's terms before reuse.
+- **Static timetables only:** This archive stores only static GTFS and NeTEx feeds. Realtime feeds (GTFS-Realtime, SIRI) and shared-mobility feeds (GBFS) are not archived.
 
 ## Licences
 
-- **Feeds:** each feed keeps the licence its publisher stated, listed per feed in `catalog.csv`, `license.json` and `01_LICENSE.md`. Some require attribution or share-alike, a few restrict commercial use, and some state no licence. No licence in this list applies to the feeds as a whole.
-- **Catalog, documentation and metadata files** (`catalog.csv`, `00_README.md`, `01_LICENSE.md`, `datapackage.json`, `croissant.json`, `CITATION.cff`, `sha256sums.txt`): CC0 1.0. `license.json` is CC0 1.0 from Transitous; `config.yml` and the Lua scripts are Transitous project files under the licences in its repository.
-- **Download scripts** (`{{ client }}`, `download_all.sh`): MIT.
+- **Feeds:** Each feed keeps the licence stated by its publisher, as listed in `catalog.csv`, `license.json`, and `01_LICENSE.md`. Some licences require attribution or share-alike terms, some restrict commercial use, and some feeds state no licence. No single licence covers all feeds in this version.
+- **Catalog, documentation, and metadata files:** The files `catalog.csv`, `00_README.md`, `01_LICENSE.md`, `datapackage.json`, `croissant.json`, `CITATION.cff`, and `sha256sums.txt` use CC0 1.0. The file `license.json` uses CC0 1.0 from Transitous. When present, `config.yml` and the Lua scripts in `transitous_scripts.zip` keep the licences stated in the [Transitous repository](https://github.com/public-transport/transitous).
+- **Download scripts:** The files `{{ client }}` and `download_all.sh` use the MIT licence.
 
 ## How to cite
 
 {{ cite }}
 
-Please also credit the publishers of the feeds you use (see `01_LICENSE.md`). The feeds were collected by the Transitous project; Egor Kotov ([ORCID 0000-0001-6690-5345](https://orcid.org/0000-0001-6690-5345), TU Dortmund University) archived and curated them and is the contact for this record. Neither Transitous nor the feed publishers have reviewed it.
+Also credit the publishers of the feeds that you use. `01_LICENSE.md` lists them. The [Transitous](https://transitous.org) project collected the feeds. Egor Kotov ([ORCID 0000-0001-6690-5345](https://orcid.org/0000-0001-6690-5345), TU Dortmund University) built this archive and is its contact person. Neither Transitous nor the feed publishers reviewed this archive.

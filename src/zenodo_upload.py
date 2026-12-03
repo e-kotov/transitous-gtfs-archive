@@ -212,31 +212,39 @@ def build_metadata(prov: Dict, summary: Dict, companion_doi: Optional[str] = Non
     variant = cfg["variants"][prov["variant"]]
     version = prov["snapshot_date"]
     this_version = (
-        f"<h3>This version</h3><p>{summary['feeds']} feeds ({summary['gtfs']} GTFS, {summary['netex']} NeTEx) "
-        f"from {summary['countries']} countries, captured on {html.escape(version)} from "
-        f"<code>{html.escape(prov['source_url'])}</code>. Licence list: "
-        f"<code>{html.escape(prov['license_source'])}</code>, included unchanged as <code>license.json</code>. "
-        f"{summary['unlisted']} files are not in that list and {summary['no_license']} feeds state no licence; "
-        f"see 00_README.md.</p>"
+        f"<h3>This version</h3><p>The archiver captured the feeds on {html.escape(version)} from "
+        f"<code>{html.escape(prov['source_url'])}</code>. "
+        f"The file <code>license.json</code> is an unchanged copy of "
+        f"<code>{html.escape(prov['license_source'])}</code>. "
+        f"{summary['unlisted']} files do not appear in <code>license.json</code>, and "
+        f"{summary['no_license']} feeds state no licence. "
+        f"Read <code>00_README.md</code> for provenance, caveats, and download commands.</p>"
     )
+    scope = (f"This version contains {summary['feeds']:,} timetable feeds ({summary['gtfs']:,} GTFS, "
+             f"{summary['netex']:,} NeTEx) from {summary['countries']} countries, captured on "
+             f"{html.escape(version)}.")
     sw = prov.get("software") or {}
     states = [f"{name} <code>{sw[name]['commit'][:7]}</code> ({sw[name]['date'][:10]})"
               for name in ("transitous", "gtfsclean") if (sw.get(name) or {}).get("commit")]
     if states:
-        this_version += (f"<p>Newest software commits on the capture date: {', '.join(states)}. These are the "
-                         "latest states that can have been used; Transitous re-processes a feed only when a new "
-                         "download arrives, so a feed may have been handled by an earlier state "
-                         "(details in datapackage.json, transitous_snapshot.software).</p>")
+        this_version += (
+            f"<p>Newest repository commit(s) on the capture date: {', '.join(states)}. "
+            "Each commit is the newest one that Transitous could have used on that date. "
+            "Transitous updates a feed only when a new upstream download arrives, so an earlier commit may "
+            "apply to older feeds. "
+            "See <code>transitous_snapshot.software</code> in <code>datapackage.json</code> for full commit "
+            "details.</p>"
+        )
     meta = {k: copy.deepcopy(cfg[k]) for k in
             ("resource_type", "publisher", "languages", "creators", "contributors", "rights", "subjects")}
     meta.update({
         "title": cfg["title"].format(variant_title=variant["title"], version=version),
         "publication_date": publication_date or today(),
         "version": version,
-        "description": variant["intro"] + cfg["description"] + this_version,
+        "description": variant["intro"].replace("{version_scope}", scope) + cfg["description"] + this_version,
         "additional_descriptions": [{"description": cfg["method"], "type": {"id": "methods"}}],
         "dates": [{"date": version, "type": {"id": "collected"},
-                   "description": "Date the feeds were captured from Transitous"}],
+                   "description": "Date when the archiver captured the feeds from Transitous."}],
         "locations": {"features": [{
             "place": "Worldwide",
             "description": (f"Feeds from {summary['countries']} countries ({summary['regions']} Transitous regions)"
@@ -395,25 +403,26 @@ def _fill_draft(zen, directory, prov, draft, rid, base, concept_id, publish, com
 def main():
     from dotenv import load_dotenv
     load_dotenv()
-    ap = argparse.ArgumentParser(description="Upload one archive version to Zenodo")
+    ap = argparse.ArgumentParser(description="Upload one archive version to Zenodo.")
     ap.add_argument("directory", type=Path, nargs="?")
     ap.add_argument("--discard-draft", metavar="RECORD_ID",
-                    help="only discard this unpublished draft (recovery after an interrupted upload)")
+                    help="Discard this unpublished draft without uploading (use after an interrupted upload).")
     ap.add_argument("--add-variant-link", nargs=2, metavar=("RECORD_ID", "COMPANION_DOI"),
-                    help="only add the companion record's concept DOI to a published version "
-                         "(for the first version of a record, published before the companion existed)")
-    ap.add_argument("--concept-id", help="concept ID of the variant's record (default: ZENODO_CONCEPT_ID_<VARIANT>)")
+                    help="Add the other record's concept DOI to a published version without creating a new "
+                         "version (use for the first version of a record).")
+    ap.add_argument("--concept-id", help="Zenodo concept ID for the build's variant (default: ZENODO_CONCEPT_ID_<VARIANT>).")
     ap.add_argument("--sandbox", action="store_true",
-                    default=os.environ.get("ZENODO_SANDBOX", "").lower() == "true")
-    ap.add_argument("--publish", action="store_true", help="publish (default: leave a draft)")
+                    default=os.environ.get("ZENODO_SANDBOX", "").lower() == "true",
+                    help="Upload to sandbox.zenodo.org instead of production Zenodo.")
+    ap.add_argument("--publish", action="store_true", help="Publish the draft after uploading all files (default: leave the draft unpublished).")
     ap.add_argument("--new-record", action="store_true",
-                    help="start a new record (only for the first version of a variant)")
+                    help="Create a new Zenodo record (use only for the first version of a variant).")
     ap.add_argument("--allow-older", action="store_true", help=argparse.SUPPRESS)  # tests only
-    ap.add_argument("--result-json", type=Path, help="write record ID, concept ID and DOI to this file")
+    ap.add_argument("--result-json", type=Path, help="Write the record ID, concept ID, and DOI to this JSON file.")
     ap.add_argument("--check-stamped", type=Path, metavar="SCRIPT",
-                    help="validate the stamped files with this script (run with --offline) before uploading them")
+                    help="Run this validation script with --offline on the stamped metadata before uploading.")
     ap.add_argument("--draft-file", type=Path,
-                    help="keep the open draft's ID in this file until the upload ends (for cleanup after a kill)")
+                    help="Write the open draft ID to this file until the upload ends (for cleanup after cancellation).")
     args = ap.parse_args()
 
     token = os.environ.get("ZENODO_TOKEN")

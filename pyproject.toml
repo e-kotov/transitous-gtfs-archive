@@ -1,5 +1,5 @@
 [project]
-name = "transitous-gtfs-archive"
+name = "transitous-gtfs-netex-archive"
 version = "0.1.0"
 description = "Automated archival system for Transitous GTFS data with Zenodo integration"
 readme = "README.md"

@@ -5,11 +5,11 @@ SPDX-License-Identifier: CC0-1.0
 
 # Sources
 
-Licence and attribution for each feed in this snapshot, rendered from the Transitous licence list (`license.json`). The same information is in `catalog.csv` (columns `license_spdx`, `license_url`, `attribution_text`, `file_licenses`). Where a publisher states a licence or attribution text, it applies to that feed; where none is stated, check the publisher's terms before reuse.
+This file lists the licence and attribution terms for each feed in this snapshot. The archiver generates this file from the Transitous licence list (`license.json`). The same fields appear in `catalog.csv` (`license_spdx`, `license_url`, `attribution_text`, and `file_licenses`). When a publisher states a licence or attribution text, those terms apply to that feed. When no licence is stated, check the publisher's terms before reuse.
 {% if p.variant == "raw" %}
-The feeds in this snapshot are the files as Transitous downloaded them from their sources, before Transitous processing.
+This snapshot contains unprocessed source feeds as [Transitous](https://transitous.org) ([source repository](https://github.com/public-transport/transitous)) downloaded them from upstream publishers, before running [gtfsclean](https://github.com/public-transport/gtfsclean) or per-feed CSV quote fixes.
 {%- else %}
-The feeds in this snapshot were processed by Transitous to make them syntactically and (mostly) semantically correct. Transitous removes parts of a source that overlap with a better source, so a processed file does not necessarily cover the same area as the original. Use it together with the other files of the region.
+This snapshot contains processed feeds prepared by [Transitous](https://transitous.org) ([source repository](https://github.com/public-transport/transitous)). Transitous cleans most GTFS feeds with [gtfsclean](https://github.com/public-transport/gtfsclean), a fork of gtfstidy, and removes agencies from some feeds when another feed covers those agencies. A processed feed therefore does not always cover the full area of its upstream source. Use all feeds of a region together.
 {%- endif %}
 
 ---
@@ -40,19 +40,19 @@ Data from [{{ feed.source_host }}]({{ feed.source_redacted }}) is used
  [{{ feed.spdx_license_identifier }}](https://spdx.org/licenses/{{ feed.spdx_license_identifier }}.html)
   {%- endif %}
 {%- else %}
- (License: Unknown)
+ (Licence: Unknown)
 {%- endif %}
- for the following operators:
+ for these operators:
 
 {{ feed.operators|join(", ") }}
 
 {%- if feed.publisher and feed.publisher.name and feed.publisher.url %}
-It is published by [{{ feed.publisher.name }}]({{ feed.publisher.url }}).
+Publisher: [{{ feed.publisher.name }}]({{ feed.publisher.url }}).
 {%- endif %}
 
 {%- set named = feed.attributions|selectattr("name")|list if feed.attributions else [] %}
 {%- if named %}
-It contains information under copyright of
+This feed contains data under copyright of
   {%- for attribution in named %}
     {%- if attribution.url %}
  [{{ attribution.name }}]({{ attribution.url }}){{ "," if not loop.last else "." }}
@@ -64,19 +64,19 @@ It contains information under copyright of
 
 {%- if feed.attribution_text %}
 
-Attribution and conditions stated for this feed: {{ feed.attribution_text|trim }}
+Stated attribution and use conditions: {{ feed.attribution_text|trim }}
 {%- endif %}
 
 {%- if feed["file-licenses"] %}
 
-Some files inside the feed have their own licence:
+Per-file licences inside this feed:
   {%- for name, lic in feed["file-licenses"]|dictsort %}
  `{{ name }}`: {{ lic.spdx_license_identifier or lic.license_url or "?" }}{{ "," if not loop.last else "." }}
   {%- endfor %}
 {%- endif %}
 
-- [Original File]({{ feed.source_redacted }})
-- Archived as `{{ feed.filename }}`
+- [Original source file]({{ feed.source_redacted }})
+- Archived file name: `{{ feed.filename }}`
       {%- endfor %}
     {%- endfor %}
   {%- endfor %}
@@ -86,7 +86,7 @@ Some files inside the feed have their own licence:
 
 ## Files without a licence-list entry
 
-These {{ unlisted|length }} files were in the source folder but are not listed in this snapshot's `license.json`, so no attribution or licence information is recorded for them here. Check the source's current licence before reuse.
+The source directory contained these {{ unlisted|length }} files, but this snapshot's `license.json` does not list them. This archive records no licence or attribution metadata for these files. Check the upstream source's current licence before reuse.
 
 {% for f in unlisted %}
 - `{{ f }}`

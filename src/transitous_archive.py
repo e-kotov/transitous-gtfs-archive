@@ -2,11 +2,12 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Egor Kotov
 """
-Download feeds from the Transitous GTFS Archive on Zenodo.
+Download public transport timetable feeds from the Transitous GTFS and NeTEx Archive on Zenodo.
 
-Picks the snapshot (version) for a date, selects feeds from its catalog.csv
-and downloads only their bytes from the shard ZIPs with HTTP range requests,
-checking every file's SHA-256. Python 3.8+, standard library only.
+This script selects a snapshot version by date, filters feeds from catalog.csv,
+downloads only the byte ranges of the selected feeds from the ZIP shards, and
+verifies the SHA-256 checksum of every downloaded file. It requires Python 3.8
+or newer and uses only the standard library.
 
     python3 transitous_archive.py versions
     python3 transitous_archive.py list --country DE
@@ -14,9 +15,9 @@ checking every file's SHA-256. Python 3.8+, standard library only.
     python3 transitous_archive.py get --feed de_DELFI --bbox 7.3,51.4,7.6,51.6
     python3 transitous_archive.py download-all --date 2026-03-15 --out snapshot/
 
-Inside a Zenodo record the IDs below point to that record; the copy in the
-GitHub repository needs --record or --concept.
-Source and issues: https://github.com/e-kotov/transitous-gtfs-archive
+The copy shipped inside a Zenodo version already contains that record's IDs.
+The copy in the GitHub repository requires --record or --concept.
+Source and issues: https://github.com/e-kotov/transitous-gtfs-netex-archive
 """
 
 import argparse
@@ -37,7 +38,7 @@ RECORD_ID = ""     # this version's Zenodo record ID (filled in at upload)
 CONCEPT_ID = ""    # ID shared by all versions of this record
 ZENODO_URL = "https://zenodo.org"
 
-USER_AGENT = "transitous-archive-client/1.0 (+https://github.com/e-kotov/transitous-gtfs-archive)"
+USER_AGENT = "transitous-archive-client/1.0 (+https://github.com/e-kotov/transitous-gtfs-netex-archive)"
 MERGE_GAP = 1 << 20   # fetch neighbouring feeds in one request if less than 1 MiB apart
 RETRIES = 4
 
@@ -384,35 +385,34 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="command", required=True)
 
     def common(p, selecting=True):
-        p.add_argument("--record", help="Zenodo record ID of one version")
-        p.add_argument("--concept", help="Zenodo concept ID (all versions)")
-        p.add_argument("--sandbox", action="store_true", help="use sandbox.zenodo.org")
+        p.add_argument("--record", help="Zenodo record ID for a single version.")
+        p.add_argument("--concept", help="Zenodo concept ID shared by all versions of a record.")
+        p.add_argument("--sandbox", action="store_true", help="Query sandbox.zenodo.org instead of zenodo.org.")
         p.add_argument("--zenodo-url", help=argparse.SUPPRESS)
         if not selecting:
             return
-        p.add_argument("--date", type=iso_date, help="use the latest snapshot on or before this date (YYYY-MM-DD)")
-        p.add_argument("--version", type=iso_date, help="use this snapshot (its date, YYYY-MM-DD)")
-        p.add_argument("--country", help="ISO country code(s), comma-separated, e.g. DE,AT")
-        p.add_argument("--region", help="Transitous region code(s), e.g. au-nsw")
-        p.add_argument("--feed", action="append", help="file name, name without extension, or glob; repeatable")
-        p.add_argument("--search", help="text in file name, feed name or publisher")
-        p.add_argument("--bbox", help="min_lon,min_lat,max_lon,max_lat: feeds whose stops overlap the box")
+        p.add_argument("--date", type=iso_date, help="Select the latest snapshot on or before this date (YYYY-MM-DD).")
+        p.add_argument("--version", type=iso_date, help="Select the exact snapshot with this date (YYYY-MM-DD).")
+        p.add_argument("--country", help="Filter by comma-separated ISO 3166-1 alpha-2 country codes, for example DE,AT.")
+        p.add_argument("--region", help="Filter by comma-separated Transitous region codes, for example au-nsw.")
+        p.add_argument("--feed", action="append", help="Filter by archive file name, stem without extension, or glob pattern (repeatable).")
+        p.add_argument("--search", help="Match text in archive_filename, feed_name, or publisher_name.")
+        p.add_argument("--bbox", help="Filter to feeds whose stop bounding box overlaps min_lon,min_lat,max_lon,max_lat.")
         p.add_argument("--active-on", type=iso_date,
-                       help="feeds whose service period (first to last service date in calendar.txt and "
-                            "calendar_dates.txt) includes this date (YYYY-MM-DD); weekdays and holiday "
-                            "exceptions are not checked")
+                       help="Filter to feeds whose service period (service_start to service_end) includes "
+                            "this date (YYYY-MM-DD). Does not check weekdays or holiday exceptions.")
 
-    common(sub.add_parser("versions", help="list snapshots"), selecting=False)
-    common(sub.add_parser("list", help="list feeds matching the filters"))
-    g = sub.add_parser("get", help="download feeds matching the filters")
+    common(sub.add_parser("versions", help="List all published snapshots of the record."), selecting=False)
+    common(sub.add_parser("list", help="List feeds in a snapshot that match the filters."))
+    g = sub.add_parser("get", help="Download and verify feeds that match the filters.")
     common(g)
-    g.add_argument("--out", default="transitous_feeds", help="output folder (a subfolder per version is used)")
-    g.add_argument("--all", action="store_true", help="allow downloading every feed when no filter is given")
-    a = sub.add_parser("download-all", help="download and verify every file of one version (shards and metadata)")
+    g.add_argument("--out", default="transitous_feeds", help="Output directory (the client creates a subfolder named after the snapshot date).")
+    g.add_argument("--all", action="store_true", help="Download every feed in the snapshot when no filter is set.")
+    a = sub.add_parser("download-all", help="Download and verify every file in one version (all shards and metadata).")
     common(a, selecting=False)
-    a.add_argument("--date", type=iso_date, help="use the latest snapshot on or before this date (YYYY-MM-DD)")
-    a.add_argument("--version", type=iso_date, help="use this snapshot (its date, YYYY-MM-DD)")
-    a.add_argument("--out", default="transitous_archive", help="output folder (a subfolder per version is used)")
+    a.add_argument("--date", type=iso_date, help="Select the latest snapshot on or before this date (YYYY-MM-DD).")
+    a.add_argument("--version", type=iso_date, help="Select the exact snapshot with this date (YYYY-MM-DD).")
+    a.add_argument("--out", default="transitous_archive", help="Output directory (the client creates a subfolder named after the snapshot date).")
     args = ap.parse_args(argv)
 
     if args.command == "versions":

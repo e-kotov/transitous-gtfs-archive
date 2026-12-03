@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# Download and verify every file of one version of the Transitous GTFS Archive.
+# Download and verify every file of one version of the Transitous GTFS and NeTEx Archive.
 #   sh download_all.sh [RECORD_ID] [TARGET_DIR]
 # Needs curl and sha256sum (Linux) or shasum (macOS). Re-running skips files
 # that are already correct and re-downloads missing or damaged ones. For single

@@ -1,6 +1,6 @@
 # Licence-list captures
 
-Raw (unprocessed) mirror snapshots from 2026-10-12 on contain no `license.json`. These are copies of `https://api.transitous.org/gtfs/license.json` captured close to such a snapshot, for use with `--license-json` and `--license-origin`.
+Unprocessed mirror snapshots from `2026-10-12` onward do not include a `license.json` file. This directory stores copies of `https://api.transitous.org/gtfs/license.json` captured near each snapshot date. Pass the matching file and its origin to `src.archive` with `--license-json` and `--license-origin`.
 
 | File | Captured (UTC) | Last-Modified | SHA-256 | Matches mirror snapshot |
 |---|---|---|---|---|

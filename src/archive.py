@@ -54,11 +54,13 @@ RAW_DIRECTORY_URL = "https://api.transitous.org/source-data/raw/"
 MIRROR_RAW_SINCE = "2026-10-07"
 
 SOFTWARE_NOTE = (
-    "Newest commits on the capture date, so the latest state that can have been used. Transitous does not "
-    "publish which build processed a feed: it re-processes a feed only when a new download arrives and "
-    "installs the newest gtfsclean when it rebuilds its import image. Each feed was therefore fetched "
-    "(and, for processed feeds, cleaned) between its source_last_modified time and the capture date, "
-    "possibly with an earlier state of these repositories."
+    "These commits are the newest commits in each repository on the capture date. "
+    "They show the latest software state that Transitous could have used. "
+    "Transitous does not publish which build processed each feed. "
+    "Transitous runs gtfsclean on a feed only when a new upstream download arrives. "
+    "The Transitous import container installs the newest gtfsclean commit at image build time. "
+    "Transitous therefore fetched each feed between its source_last_modified time and the capture date. "
+    "For processed feeds, an earlier commit of Transitous or gtfsclean may have cleaned the feed."
 )
 
 
@@ -95,13 +97,24 @@ def software_state(until: str, variant: str) -> Dict:
 
 VARIANT_DESCRIPTIONS = {
     "processed": (
-        "Feeds as processed by Transitous (cleaned with gtfsclean/gtfstidy; "
-        "invalid trips or agencies and parts duplicated in other feeds may be "
-        "removed, so a file need not cover its source's full area)."
+        "This snapshot contains processed feeds prepared by Transitous "
+        "(https://github.com/public-transport/transitous). "
+        "Transitous cleans most GTFS feeds with gtfsclean "
+        "(https://github.com/public-transport/gtfsclean), a fork of gtfstidy. "
+        "By default, Transitous runs gtfsclean to fix ZIP structure, check for (0, 0) coordinates, "
+        "and drop trips with unrealistic speeds. "
+        "Per-feed Transitous settings can also drop invalid entries, remove shapes, or remove agencies "
+        "that another feed covers. "
+        "NeTEx feeds and feeds with use-gtfsclean set to false skip gtfsclean. "
+        "Transitous uses these feeds for routing with MOTIS (https://github.com/motis-project/motis) "
+        "at https://api.transitous.org. MOTIS does not change the feed files; during the import it applies "
+        "the config.yml settings and Lua scripts to its own copy of the data."
     ),
     "raw": (
-        "Feeds as downloaded by Transitous from their sources, before "
-        "Transitous processing."
+        "This snapshot contains unprocessed source feeds as Transitous "
+        "(https://github.com/public-transport/transitous) downloaded them from upstream publishers. "
+        "Transitous saved these files before running gtfsclean "
+        "(https://github.com/public-transport/gtfsclean) or per-feed CSV quote fixes."
     ),
 }
 MAX_RETRIES = 3
@@ -660,86 +673,86 @@ def download_all_feeds(
 def main():
     """CLI entry point."""
     parser = argparse.ArgumentParser(
-        description="Download allowed Transitous GTFS feeds"
+        description="Build one dated snapshot version of Transitous timetable feeds for Zenodo."
     )
     parser.add_argument(
         "-o", "--output-dir",
         type=Path,
         default=DEFAULT_OUTPUT_DIR,
-        help="Directory to store downloaded feeds"
+        help="New, empty directory where the archiver writes the version files."
     )
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Print what would be done without downloading"
+        help="List the shards and feeds without downloading files."
     )
     parser.add_argument(
         "-l", "--limit",
         type=int,
         default=None,
-        help="Limit the number of feeds to download"
+        help="Stop after this maximum number of feeds (for small tests)."
     )
     parser.add_argument(
         "-c", "--country",
         type=str,
         default=None,
-        help="Filter by country code (e.g. LI)"
+        help="Include only feeds for this ISO 3166-1 alpha-2 country code (for example, MD)."
     )
     
     parser.add_argument(
         "-s", "--shard",
         type=str,
         default=None,
-        help="Filter by shard filename (e.g. feeds_a.zip)"
+        help="Include only feeds that belong to this shard file (for example, feeds_a.zip)."
     )
     
     parser.add_argument(
         "-q", "--quiet",
         action="store_true",
-        help="Suppress progress output"
+        help="Hide progress messages."
     )
     parser.add_argument(
         "--mirror-snapshot",
         metavar="YYYY-MM-DD",
         default=None,
-        help=f"Archive a dated weekly snapshot from {MIRROR_BASE_URL} instead of the live Transitous API"
+        help=f"Archive a dated weekly snapshot from {MIRROR_BASE_URL} instead of the live Transitous server."
     )
     parser.add_argument(
         "--live-raw",
         action="store_true",
-        help=f"Archive the live unprocessed feeds ({RAW_DIRECTORY_URL}) with the live licence list, config and scripts"
+        help=f"Archive live unprocessed feeds from {RAW_DIRECTORY_URL} with the live licence list, config.yml, and Lua scripts."
     )
     parser.add_argument(
         "--base-url",
         default=None,
-        help="Archive another directory listing (advanced; overrides --mirror-snapshot)"
+        help="Archive feeds from a custom directory URL (overrides --mirror-snapshot)."
     )
     parser.add_argument(
         "--snapshot-date",
         default=None,
-        help="Capture date recorded in the package (default: mirror date or today)"
+        help="Set the capture date recorded in the version metadata (default: mirror date or today)."
     )
     parser.add_argument(
         "--variant",
         choices=sorted(VARIANT_DESCRIPTIONS),
         default=None,
-        help=f"Processed or raw feeds (default: processed; for mirror snapshots raw from {MIRROR_RAW_SINCE})"
+        help=f"Set the feed variant to processed or raw (default: processed; raw for mirror snapshots from {MIRROR_RAW_SINCE} onward)."
     )
     parser.add_argument(
         "--license-json",
         default=None,
-        help="Path or URL of the licence list (required for raw mirror snapshots, which have none)"
+        help="Local path or URL of the Transitous license.json file (required for raw mirror snapshots)."
     )
     parser.add_argument(
         "--license-origin",
         default=None,
-        help="Where a local --license-json copy came from, e.g. 'https://api.transitous.org/gtfs/license.json (Last-Modified 2026-11-30 03:08:48 GMT)'"
+        help="Original URL and Last-Modified time of a local --license-json file, for example 'https://api.transitous.org/gtfs/license.json (Last-Modified Mon, 30 Nov 2026 03:08:48 GMT)'."
     )
     parser.add_argument(
         "--workers",
         type=int,
         default=None,
-        help="Shards downloaded in parallel (default: 4 for the API, 1 for the mirror)"
+        help="Number of shards to download in parallel (default: 4 for the live server, 1 for the mirror)."
     )
 
     args = parser.parse_args()

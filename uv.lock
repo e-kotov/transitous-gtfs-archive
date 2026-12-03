@@ -379,7 +379,7 @@ wheels = [
 ]
 
 [[package]]
-name = "transitous-gtfs-archive"
+name = "transitous-gtfs-netex-archive"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [

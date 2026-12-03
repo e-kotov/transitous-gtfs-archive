@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
 
-REPO_URL = "https://github.com/e-kotov/transitous-gtfs-archive"
+REPO_URL = "https://github.com/e-kotov/transitous-gtfs-netex-archive"
 CURATOR = {
     "name": "Kotov, Egor",
     "given": "Egor",
@@ -36,79 +36,80 @@ SCRIPT_LICENSE = "MIT"         # download client and scripts
 # name, Data Package type, Croissant dataType, description, constraints
 CATALOG_FIELDS = [
     ("archive_filename", "string", "sc:Text",
-     "Feed file name as served by Transitous: <region>_<source>.<format>.zip. "
-     "Stable across versions, so it identifies a feed over time.", {"required": True, "unique": True}),
-    ("shard_file", "string", "sc:Text", "Shard ZIP in this record that contains the feed.", {"required": True}),
+     "Feed file name served by Transitous in the form <region>_<source>.<format>.zip. "
+     "This name stays stable across versions and identifies a feed over time.", {"required": True, "unique": True}),
+    ("shard_file", "string", "sc:Text", "Name of the uncompressed ZIP shard in this version that holds the feed.", {"required": True}),
     ("offset", "integer", "sc:Integer",
-     "Byte offset of the feed's bytes inside shard_file. The feed is stored uncompressed, so "
-     "bytes offset to offset+length-1 of the shard are exactly the original feed file "
-     "(fetch with an HTTP Range request).", {"required": True, "minimum": 0}),
+     "Byte offset where the feed starts inside shard_file. Each feed is stored without compression, so "
+     "bytes offset through offset+length-1 equal the exact feed file. Fetch this byte range with an "
+     "HTTP Range request.", {"required": True, "minimum": 0}),
     ("length", "integer", "sc:Integer", "Size of the feed file in bytes.", {"required": True, "minimum": 0}),
-    ("sha256", "string", "sc:Text", "SHA-256 of the feed file.",
+    ("sha256", "string", "sc:Text", "SHA-256 checksum of the feed file.",
      {"required": True, "pattern": "^[0-9a-f]{64}$"}),
-    ("feed_format", "string", "sc:Text", "gtfs or netex.", {"required": True, "enum": ["gtfs", "netex"]}),
-    ("feed_name", "string", "sc:Text", "Human-readable feed name from the Transitous licence list.", {}),
+    ("feed_format", "string", "sc:Text", "Timetable format of the feed: gtfs or netex.", {"required": True, "enum": ["gtfs", "netex"]}),
+    ("feed_name", "string", "sc:Text", "Human-readable name of the feed from license.json.", {}),
     ("region_code", "string", "sc:Text",
-     "Transitous region of the feed (file-name prefix; ISO 3166-1 alpha-2 country code, "
-     "optionally with an ISO 3166-2 subdivision, lower case).", {"required": True}),
-    ("country_code", "string", "sc:Text", "ISO 3166-1 alpha-2 country code (Transitous also uses EU and XK).", {}),
-    ("country_name", "string", "sc:Text", "Country name from the Transitous licence list.", {}),
-    ("license_spdx", "string", "sc:Text", "SPDX licence identifier stated for the feed, if any.", {}),
-    ("license_url", "string", "sc:URL", "Licence or terms URL stated for the feed, if any.", {}),
-    ("publisher_name", "string", "sc:Text", "Feed publisher named in the licence list or feed_info.txt.", {}),
+     "Lowercase Transitous region prefix from archive_filename. It is an ISO 3166-1 alpha-2 country "
+     "code, with an optional ISO 3166-2 subdivision code.", {"required": True}),
+    ("country_code", "string", "sc:Text",
+     "ISO 3166-1 alpha-2 country code from license.json. Transitous also uses EU for Europe-wide feeds "
+     "and XK for Kosovo.", {}),
+    ("country_name", "string", "sc:Text", "Country name from license.json.", {}),
+    ("license_spdx", "string", "sc:Text", "SPDX licence identifier stated for the feed in license.json, if present.", {}),
+    ("license_url", "string", "sc:URL", "URL of the licence or terms of use stated for the feed in license.json, if present.", {}),
+    ("publisher_name", "string", "sc:Text", "Name of the feed publisher from license.json or feed_info.txt.", {}),
     ("attribution_text", "string", "sc:Text",
-     "Attribution or use conditions the licence list states for the feed (e.g. required credit "
-     "lines, non-commercial terms), if any.", {}),
+     "Attribution text or use conditions stated for the feed in license.json, such as required credit "
+     "lines or non-commercial rules.", {}),
     ("file_licenses", "string", "sc:Text",
-     "Licences that apply to single files inside the feed and differ from license_spdx, as "
-     "'file: SPDX' pairs separated by '; ' (e.g. 'shapes.txt: ODbL-1.0').", {}),
+     "Licences that apply to single files inside the feed when they differ from license_spdx. "
+     "Entries use 'file: SPDX' pairs separated by '; ', for example 'shapes.txt: ODbL-1.0'.", {}),
     ("source_url", "string", "sc:URL",
-     "URL Transitous downloads the feed from. Values of access-key parameters (api_key, token, ...) "
-     "are replaced by REDACTED; license.json keeps them as Transitous published them.", {}),
+     "Upstream URL from which Transitous downloads the feed. Access-key query values such as api_key "
+     "or token are replaced with REDACTED. The file license.json keeps the URLs as Transitous published them.", {}),
     ("source_last_modified", "datetime", "sc:DateTime",
-     "Last-Modified time of the file in the source directory listing (UTC, minute precision).", {}),
+     "UTC timestamp when the file last changed in the source directory listing, at minute precision.", {}),
     ("in_license_list", "boolean", "sc:Boolean",
-     "Whether the snapshot's license.json lists the file. Unlisted files carry no attribution "
-     "metadata; most belong to sources Transitous had disabled or removed.", {"required": True}),
+     "True when the snapshot's license.json lists the file, and false otherwise. Unlisted files have no "
+     "attribution metadata; most belong to sources that Transitous disabled or removed.", {"required": True}),
     ("parse_status", "string", "sc:Text",
-     "ok if the GTFS tables below could be read; otherwise the reason (e.g. not_parsed_netex, "
-     "bad_zip, missing_stops_txt), and the statistics are empty.", {"required": True}),
+     "Value ok when the archiver read the GTFS tables. Otherwise, this field gives the reason "
+     "(such as not_parsed_netex, bad_zip, or missing_stops_txt) and the statistics columns stay empty.", {"required": True}),
     ("service_start", "date", "sc:Date",
-     "First service date: earliest calendar.txt start_date or added calendar_dates.txt date.", {}),
+     "Earliest service date found in calendar.txt start_date or added dates in calendar_dates.txt.", {}),
     ("service_end", "date", "sc:Date",
-     "Last service date: latest calendar.txt end_date or added calendar_dates.txt date. Dates are "
-     "as the publisher states them; some use open-ended placeholders such as 2100-01-01, and dates "
-     "outside 1990-2100 or impossible dates are left empty.", {}),
-    ("agency_count", "integer", "sc:Integer", "Rows in agency.txt.", {"minimum": 0}),
-    ("route_count", "integer", "sc:Integer", "Rows in routes.txt.", {"minimum": 0}),
-    ("trip_count", "integer", "sc:Integer", "Rows in trips.txt.", {"minimum": 0}),
-    ("stop_count", "integer", "sc:Integer", "Rows in stops.txt (all location types).", {"minimum": 0}),
+     "Latest service date found in calendar.txt end_date or added dates in calendar_dates.txt. "
+     "Dates follow the publisher's values, including placeholders such as 2100-01-01. "
+     "Dates outside 1990-2100 or invalid calendar dates are left empty.", {}),
+    ("agency_count", "integer", "sc:Integer", "Number of data rows in agency.txt.", {"minimum": 0}),
+    ("route_count", "integer", "sc:Integer", "Number of data rows in routes.txt.", {"minimum": 0}),
+    ("trip_count", "integer", "sc:Integer", "Number of data rows in trips.txt.", {"minimum": 0}),
+    ("stop_count", "integer", "sc:Integer", "Number of data rows in stops.txt across all location types.", {"minimum": 0}),
     ("min_lon", "number", "sc:Float",
-     "Bounding box of stop coordinates, WGS 84 degrees. For feeds with at least 1,000 located "
-     "stops the extreme 0.1% of longitudes and of latitudes at each end are ignored, so a few "
-     "misplaced stops do not inflate the box; smaller feeds are not trimmed, so one misplaced stop "
-     "can widen their box.", {"minimum": -180, "maximum": 180}),
-    ("min_lat", "number", "sc:Float", "See min_lon.", {"minimum": -90, "maximum": 90}),
-    ("max_lon", "number", "sc:Float", "See min_lon.", {"minimum": -180, "maximum": 180}),
-    ("max_lat", "number", "sc:Float", "See min_lon.", {"minimum": -90, "maximum": 90}),
+     "Western bound of stop coordinates in WGS 84 degrees. For feeds with at least 1,000 located stops, "
+     "the archiver ignores the extreme 0.1% of longitudes and latitudes at each end to exclude misplaced "
+     "stops. Smaller feeds are not trimmed.", {"minimum": -180, "maximum": 180}),
+    ("min_lat", "number", "sc:Float", "Southern bound of stop coordinates in WGS 84 degrees; uses the same trimming rule as min_lon.", {"minimum": -90, "maximum": 90}),
+    ("max_lon", "number", "sc:Float", "Eastern bound of stop coordinates in WGS 84 degrees; uses the same trimming rule as min_lon.", {"minimum": -180, "maximum": 180}),
+    ("max_lat", "number", "sc:Float", "Northern bound of stop coordinates in WGS 84 degrees; uses the same trimming rule as min_lon.", {"minimum": -90, "maximum": 90}),
 ]
 CATALOG_COLUMNS = [f[0] for f in CATALOG_FIELDS]
 
 VARIANT_TITLES = {"processed": "processed feeds", "raw": "unprocessed source feeds"}
 
 FILE_DESCRIPTIONS = {
-    "00_README.md": "Start here: what the record contains, how to download one feed, provenance and caveats.",
-    "01_LICENSE.md": "Licence and attribution per feed, rendered from license.json.",
-    "catalog.csv": "One row per feed: shard, byte range, SHA-256, licence, source and service statistics.",
-    "license.json": "The Transitous licence and attribution list for this snapshot, unchanged (CC0-1.0, Transitous).",
-    "datapackage.json": "Frictionless Data Package v2 descriptor with the catalog table schema.",
-    "croissant.json": "Croissant 1.1 (schema.org JSON-LD) description of the record and catalog.",
-    "CITATION.cff": "How to cite this record.",
-    "sha256sums.txt": "SHA-256 of every other file in the record.",
-    "config.yml": "Transitous/MOTIS import configuration at the time of the snapshot.",
-    "transitous_scripts.zip": "Transitous Lua preprocessing scripts at the time of the snapshot.",
-    CLIENT_FILE: "Download client (Python 3.8+, standard library): pick a version by date, select feeds, fetch them by byte range and verify.",
-    "download_all.sh": "Download and verify every file of this version (macOS/Linux, curl).",
+    "00_README.md": "Overview of the version, download commands, provenance, caveats, and citation.",
+    "01_LICENSE.md": "Per-feed licence and attribution statements generated from license.json.",
+    "catalog.csv": "One row per feed with its shard, byte range, SHA-256, licence, source URL, and GTFS statistics.",
+    "license.json": "Unchanged copy of the Transitous licence and attribution list for this snapshot (CC0 1.0, Transitous).",
+    "datapackage.json": "Frictionless Data Package v2 descriptor containing the catalog.csv table schema and snapshot provenance.",
+    "croissant.json": "Croissant 1.1 JSON-LD dataset description for the version and catalog.csv.",
+    "CITATION.cff": "Citation metadata for this version in Citation File Format 1.2.0.",
+    "sha256sums.txt": "SHA-256 checksums for every other file in this version.",
+    "config.yml": "MOTIS import configuration generated by Transitous for this snapshot.",
+    "transitous_scripts.zip": "Per-feed Lua scripts that MOTIS runs during timetable import for this snapshot.",
+    CLIENT_FILE: "Python 3.8+ download client (standard library only) to pick a version by date, fetch selected feeds by byte range, and verify checksums.",
+    "download_all.sh": "POSIX shell script (macOS and Linux, requires curl) to download and verify every file in this version.",
 }
 
 
@@ -233,7 +234,7 @@ def _files(directory: Path) -> List[str]:
 
 
 def _title(prov: Dict) -> str:
-    return f"Transitous GTFS Archive: {VARIANT_TITLES[prov['variant']]} ({prov['snapshot_date']})"
+    return f"Transitous GTFS and NeTEx Archive: {VARIANT_TITLES[prov['variant']]} ({prov['snapshot_date']})"
 
 
 # ---------------------------------------------------------------- Data Package
@@ -271,11 +272,11 @@ def write_datapackage(directory: Path, prov: Dict, ids: Optional[Dict] = None) -
             "path": shard,
             "format": "zip",
             "mediatype": "application/zip",
-            "description": "Uncompressed ZIP of the original feed files listed in catalog.csv with this shard_file.",
+            "description": "Uncompressed ZIP shard containing the unchanged feed files whose catalog.csv rows name this shard_file.",
             "hash": "sha256:" + sha256_file(directory / shard),
             "bytes": (directory / shard).stat().st_size,
             "licenses": [{"name": "various", "path": "01_LICENSE.md",
-                          "title": "Each feed keeps the licence its publisher stated; some state none"}],
+                          "title": "Each feed keeps the licence stated by its publisher; some feeds state no licence."}],
         })
     for extra, mediatype in (("license.json", "application/json"), ("config.yml", "application/yaml"),
                              ("transitous_scripts.zip", "application/zip")):
@@ -300,16 +301,16 @@ def write_datapackage(directory: Path, prov: Dict, ids: Optional[Dict] = None) -
     contributors = [
         {"title": "Transitous contributors", "path": "https://transitous.org", "roles": ["creator"]},
         {"title": "Egor Kotov", "path": f"https://orcid.org/{CURATOR['orcid']}",
-         "organization": CURATOR["affiliation"], "roles": ["curator", "contact"]},
+         "organization": CURATOR["affiliation"], "roles": ["creator", "contact"]},
     ]
     dp = {
         "$schema": "https://datapackage.org/profiles/2.0/datapackage.json",
-        "name": f"transitous-gtfs-archive-{variant}",
+        "name": f"transitous-gtfs-netex-archive-{variant}",
         "title": _title(prov),
         "description": (f"Snapshot of the Transitous {VARIANT_TITLES[variant]} captured on "
-                        f"{prov['snapshot_date']}. {prov['variant_description']} Each feed is stored "
-                        "unchanged inside an uncompressed shard ZIP; catalog.csv gives its byte range "
-                        "and SHA-256."),
+                        f"{prov['snapshot_date']}. {prov['variant_description']} Each feed file sits unchanged "
+                        "inside an uncompressed ZIP shard. The file catalog.csv lists the shard, byte range, "
+                        "and SHA-256 checksum for each feed."),
         "version": prov["snapshot_date"],
         "created": prov["archived_at"],
         "homepage": ids.get("record_url") or REPO_URL,
@@ -321,8 +322,8 @@ def write_datapackage(directory: Path, prov: Dict, ids: Optional[Dict] = None) -
         # resource); the download scripts are MIT (stated in each script).
         "licenses": [
             {"name": "various", "path": "01_LICENSE.md",
-             "title": "Mixed: feeds under their publishers' licences (some state none); catalog and "
-                      "metadata CC0-1.0; download scripts MIT"},
+             "title": "Mixed rights: each feed keeps its publisher's licence (some feeds state no licence); "
+                      "catalog and metadata files are CC0-1.0; download scripts are MIT."},
         ],
         "transitous_snapshot": prov,
         "resources": resources,
@@ -363,13 +364,13 @@ def write_croissant(directory: Path, prov: Dict, ids: Optional[Dict] = None) -> 
     for shard in sorted({r["shard_file"] for r in rows}):
         distribution.append({
             "@type": "cr:FileObject", "@id": shard, "name": shard,
-            "description": "Uncompressed ZIP of original feed files; see catalog.csv for byte ranges.",
+            "description": "Uncompressed ZIP shard containing unchanged feed files; catalog.csv gives the byte range for each feed.",
             "contentUrl": _file_url(ids, shard), "encodingFormat": "application/zip",
             "contentSize": f"{(directory / shard).stat().st_size} B", "sha256": sha256_file(directory / shard),
         })
     distribution.append({
         "@type": "cr:FileSet", "@id": "feeds", "name": "feeds",
-        "description": "The original GTFS and NeTEx feed files inside the shards.",
+        "description": "Unchanged GTFS and NeTEx feed files stored inside the ZIP shards.",
         "containedIn": [{"@id": sh} for sh in sorted({r["shard_file"] for r in rows})],
         "encodingFormat": "application/zip", "includes": "*.zip",
     })
@@ -386,10 +387,10 @@ def write_croissant(directory: Path, prov: Dict, ids: Optional[Dict] = None) -> 
         "@context": context,
         "@type": "sc:Dataset",
         "conformsTo": "http://mlcommons.org/croissant/1.1",
-        "name": f"transitous-gtfs-archive-{prov['variant']}-{prov['snapshot_date']}",
+        "name": f"transitous-gtfs-netex-archive-{prov['variant']}-{prov['snapshot_date']}",
         "alternateName": _title(prov),
         "description": (f"{s['feeds']} public transport timetable feeds ({s['gtfs']} GTFS, {s['netex']} NeTEx) "
-                        f"from {s['countries']} countries as served by Transitous on {prov['snapshot_date']}. "
+                        f"from {s['countries']} countries, captured from Transitous on {prov['snapshot_date']}. "
                         f"{prov['variant_description']}"),
         "url": ids.get("record_url") or REPO_URL,
         # Croissant expects MAJOR.MINOR.PATCH; the snapshot date written as such
@@ -399,31 +400,32 @@ def write_croissant(directory: Path, prov: Dict, ids: Optional[Dict] = None) -> 
         "temporalCoverage": prov["snapshot_date"],
         # Mixed rights, so the licence is the per-feed attribution file, not CC0 or MIT
         "license": _file_url(ids, "01_LICENSE.md") if ids.get("record_url") else f"{REPO_URL}#licences",
-        "conditionsOfAccess": ("Mixed rights. Each feed keeps the licence its publisher stated (catalog.csv "
-                               "columns license_spdx, license_url, attribution_text, file_licenses; "
-                               "01_LICENSE.md); some feeds state none. Catalog and metadata: CC0-1.0. "
-                               "Download scripts: MIT."),
+        "conditionsOfAccess": ("Mixed rights apply to this version. Each feed keeps the licence stated by its publisher "
+                               "(listed in catalog.csv columns license_spdx, license_url, attribution_text, and "
+                               "file_licenses, and in 01_LICENSE.md). Some feeds state no licence. "
+                               "The catalog, documentation, and metadata files use CC0-1.0. "
+                               "The download scripts use MIT."),
         "inLanguage": "en",
         "keywords": ["public transport", "GTFS", "NeTEx", "timetables", "transit", "Transitous", "archive"],
-        "creator": {"@type": "sc:Organization", "name": "Transitous contributors", "url": "https://transitous.org"},
-        "contributor": {"@type": "sc:Person", "name": "Egor Kotov", "givenName": "Egor", "familyName": "Kotov",
+        "creator": [{"@type": "sc:Organization", "name": "Transitous contributors", "url": "https://transitous.org"},
+                    {"@type": "sc:Person", "name": "Egor Kotov", "givenName": "Egor", "familyName": "Kotov",
                         "@id": f"https://orcid.org/{CURATOR['orcid']}",
                         "affiliation": {"@type": "sc:Organization", "name": CURATOR["affiliation"],
-                                        "@id": f"https://ror.org/{CURATOR['ror']}"}},
+                                        "@id": f"https://ror.org/{CURATOR['ror']}"}}],
         "publisher": {"@type": "sc:Organization", "name": "Zenodo", "url": "https://zenodo.org"},
         "isBasedOn": [prov["source_url"], "https://transitous.org"],
         "citeAs": cite,
         "distribution": distribution,
         "recordSet": [{
             "@type": "cr:RecordSet", "@id": "catalog", "name": "catalog",
-            "description": "One record per feed file in this version.",
+            "description": "One row per feed file in this version.",
             "key": {"@id": "catalog/archive_filename"},
             "field": fields,
         }],
     }
     if s["bbox"]:
         w, so, e, n = s["bbox"]
-        doc["spatialCoverage"] = {"@type": "sc:Place", "name": "Worldwide (feeds of the Transitous project)",
+        doc["spatialCoverage"] = {"@type": "sc:Place", "name": "Worldwide (public transport feeds collected by Transitous)",
                                   "geo": {"@type": "sc:GeoShape", "box": f"{so} {w} {n} {e}"}}
     if ids.get("doi"):
         doc["@id"] = f"https://doi.org/{ids['doi']}"
@@ -436,8 +438,8 @@ def write_croissant(directory: Path, prov: Dict, ids: Optional[Dict] = None) -> 
 
 def _citation_text(prov: Dict, ids: Dict) -> str:
     doi = f" https://doi.org/{ids['doi']}" if ids.get("doi") else ""
-    return (f"Transitous contributors ({prov['snapshot_date'][:4]}). {_title(prov)} "
-            f"[Data set, version {prov['snapshot_date']}; curated by Egor Kotov]. Zenodo.{doi}")
+    return (f"Transitous contributors, & {CURATOR['family']}, {CURATOR['given'][0]}. "
+            f"({prov['snapshot_date'][:4]}). {_title(prov)} [Data set]. Zenodo.{doi}")
 
 
 def write_citation(directory: Path, prov: Dict, ids: Optional[Dict] = None) -> None:
@@ -446,14 +448,19 @@ def write_citation(directory: Path, prov: Dict, ids: Optional[Dict] = None) -> N
     lines = [
         "cff-version: 1.2.0",
         "message: >-",
-        "  Please cite this record (and, where you use individual feeds, credit their publishers as",
-        "  listed in 01_LICENSE.md). The feeds were collected by the Transitous project; Egor Kotov",
-        "  archived and curated them. Neither Transitous nor the publishers have reviewed this archive.",
+        "  Cite this Zenodo record when you use the archive. Also credit the publishers of the",
+        "  individual feeds that you use, as listed in 01_LICENSE.md. The Transitous project",
+        "  (https://transitous.org) collected the feeds. Egor Kotov built this archive.",
+        "  Neither Transitous nor the feed publishers reviewed this archive.",
         "type: dataset",
         f'title: "{_title(prov)}"',
         "authors:",
         '  - name: "Transitous contributors"',
         '    website: "https://transitous.org"',
+        f'  - family-names: "{CURATOR["family"]}"',
+        f'    given-names: "{CURATOR["given"]}"',
+        f'    orcid: "https://orcid.org/{CURATOR["orcid"]}"',
+        f'    affiliation: "{CURATOR["affiliation"]}"',
         "contact:",
         f'  - family-names: "{CURATOR["family"]}"',
         f'    given-names: "{CURATOR["given"]}"',
@@ -461,11 +468,13 @@ def write_citation(directory: Path, prov: Dict, ids: Optional[Dict] = None) -> N
         f'    affiliation: "{CURATOR["affiliation"]}"',
         f'version: "{prov["snapshot_date"]}"',
         "abstract: >-",
-        f"  {s['feeds']} public transport timetable feeds ({s['gtfs']} GTFS, {s['netex']} NeTEx) from",
-        f"  {s['countries']} countries as served by Transitous on {prov['snapshot_date']}"
-        f" ({VARIANT_TITLES[prov['variant']]}). Feeds are stored unchanged; catalog.csv gives",
-        "  each feed's byte range, checksum, licence and service period. Feeds keep their providers'",
-        "  licences (01_LICENSE.md; some state none); catalog and documentation CC0-1.0; scripts MIT.",
+        f"  This version holds {s['feeds']} public transport timetable feeds ({s['gtfs']} GTFS,",
+        f"  {s['netex']} NeTEx) from {s['countries']} countries, captured from Transitous",
+        f"  (https://transitous.org) on {prov['snapshot_date']} ({VARIANT_TITLES[prov['variant']]}).",
+        "  Each feed file sits unchanged inside an uncompressed ZIP shard. The file catalog.csv",
+        "  records the shard, byte range, SHA-256 checksum, licence, and service period for each",
+        "  feed. Each feed keeps its publisher's licence (listed in 01_LICENSE.md; some feeds state",
+        "  no licence). The catalog and documentation use CC0-1.0. The download scripts use MIT.",
         "keywords:",
         *[f'  - "{k}"' for k in ("public transport", "GTFS", "NeTEx", "timetables", "Transitous", "archive")],
         f'repository-code: "{REPO_URL}"',
@@ -480,7 +489,7 @@ def write_citation(directory: Path, prov: Dict, ids: Optional[Dict] = None) -> N
             "identifiers:",
             "  - type: doi",
             f'    value: "{ids["concept_doi"]}"',
-            "    description: All versions of this record (concept DOI).",
+            "    description: Concept DOI that resolves to all versions of this record.",
         ]
     (directory / "CITATION.cff").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -497,10 +506,10 @@ def write_readme(directory: Path, prov: Dict, ids: Optional[Dict] = None) -> Non
                                  if not (directory / n).exists()]
     text = env.get_template("README.md.jinja2").render(
         p=prov, ids=ids, s=_summary(prov, rows), title=_title(prov),
-        files=[(f, FILE_DESCRIPTIONS.get(f, "Shard: uncompressed ZIP of original feed files (see catalog.csv).")
-                if not f.startswith("feeds_") else "Shard: uncompressed ZIP of original feed files (see catalog.csv).")
+        files=[(f, FILE_DESCRIPTIONS.get(f, "Uncompressed ZIP shard containing unchanged feed files (see catalog.csv for byte ranges).")
+                if not f.startswith("feeds_") else "Uncompressed ZIP shard containing unchanged feed files (see catalog.csv for byte ranges).")
                for f in sorted(set(files))],
-        client=CLIENT_FILE, cite=_citation_text(prov, ids),
+        client=CLIENT_FILE, cite=_citation_text(prov, ids), repo_url=REPO_URL,
     )
     (directory / "00_README.md").write_text(text, encoding="utf-8")
 
