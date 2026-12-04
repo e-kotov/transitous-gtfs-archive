@@ -246,4 +246,5 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add published_versions.csv
           git commit -m "Log published version $(tail -1 published_versions.csv | cut -d, -f1-2)"
-          git pull --rebase && git push
+          git status --short   # any other change would block a plain pull; autostash keeps it out of the way
+          git pull --rebase --autostash && git push
