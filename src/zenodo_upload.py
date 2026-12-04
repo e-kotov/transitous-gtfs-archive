@@ -239,13 +239,18 @@ def build_metadata(prov: Dict, summary: Dict, companion_doi: Optional[str] = Non
             "See <code>transitous_snapshot.software</code> in <code>datapackage.json</code> for full commit "
             "details.</p>"
         )
+    # Same wording as the README; the DOI is also in related_identifiers (isvariantformof).
+    companion = (f'a separate Zenodo record, <a href="https://doi.org/{html.escape(companion_doi)}">'
+                 f'{html.escape(companion_doi)}</a>' if companion_doi else
+                 'a separate Zenodo record; search Zenodo for "Transitous GTFS and NeTEx Archive"')
     meta = {k: copy.deepcopy(cfg[k]) for k in
             ("resource_type", "publisher", "languages", "creators", "contributors", "rights", "subjects")}
     meta.update({
         "title": cfg["title"].format(variant_title=variant["title"], version=version),
         "publication_date": publication_date or today(),
         "version": version,
-        "description": variant["intro"].replace("{version_scope}", scope) + cfg["description"] + this_version,
+        "description": (variant["intro"].replace("{version_scope}", scope).replace("{companion_record}", companion)
+                        + cfg["description"] + this_version),
         "additional_descriptions": [{"description": cfg["method"], "type": {"id": "methods"}}],
         "dates": [{"date": version, "type": {"id": "collected"},
                    "description": "Date when the archiver captured the feeds from Transitous."}],

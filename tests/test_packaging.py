@@ -817,3 +817,16 @@ def test_zenodo_description_states_exclusion():
     text = str(z.build_metadata({**prov, "files_not_archived": 0,
                                  "exclusion": {"applied": False, "reason": "the licence list is too old"}}, summ))
     assert "No files are left out, because the licence list is too old" in text
+
+
+def test_zenodo_description_names_companion_doi():
+    from src import zenodo_upload as z
+    summ = {"unlisted": 0, "no_license": 0, "feeds": 1, "gtfs": 1, "netex": 0, "countries": 1, "regions": 1, "bbox": None}
+    for variant, other in (("raw", "Processed feeds"), ("processed", "Unprocessed source feeds")):
+        prov = {"variant": variant, "snapshot_date": "2026-11-30", "source_url": "https://x/", "license_source": "https://x/l"}
+        desc = z.build_metadata(prov, summ, "10.5281/zenodo.123")["description"]
+        assert (f'<b>{other}</b> (a separate Zenodo record, '
+                '<a href="https://doi.org/10.5281/zenodo.123">10.5281/zenodo.123</a>)') in desc
+        desc = z.build_metadata(prov, summ)["description"]
+        assert f'<b>{other}</b> (a separate Zenodo record; search Zenodo for' in desc
+        assert "{companion_record}" not in desc and "Related works" not in desc

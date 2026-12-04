@@ -80,7 +80,7 @@ variants:
       <a href="https://api.transitous.org">api.transitous.org</a>. MOTIS does not change the feed
       files. During the import, MOTIS applies the settings in <code>config.yml</code> and the Lua
       scripts in <code>transitous_scripts.zip</code> to its own copy of the data.</p>
-      <p><b>Unprocessed source feeds</b> (a separate Zenodo record, linked under Related works) come from
+      <p><b>Unprocessed source feeds</b> ({companion_record}) come from
       <code>https://api.transitous.org/source-data/raw/</code>. Transitous stores these files as
       it downloaded them from the publishers. Transitous does not clean or change these files.</p>
   raw:
@@ -94,7 +94,7 @@ variants:
       <p><b>Unprocessed source feeds</b> (this record) come from
       <code>https://api.transitous.org/source-data/raw/</code>. Transitous stores these files as
       it downloaded them from the publishers. Transitous does not clean or change these files.</p>
-      <p><b>Processed feeds</b> (a separate Zenodo record, linked under Related works) come from <code>https://api.transitous.org/gtfs/</code>.
+      <p><b>Processed feeds</b> ({companion_record}) come from <code>https://api.transitous.org/gtfs/</code>.
       Transitous repairs CSV quoting in some feeds. Then it cleans most GTFS feeds with
       <a href="https://github.com/public-transport/gtfsclean">gtfsclean</a>, a fork of gtfstidy.
       By default, gtfsclean repairs the ZIP structure, checks for stops at <code>(0, 0)</code>
