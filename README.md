@@ -24,7 +24,7 @@ This archive does not replace these services. It starts in 2026, captures the fe
 - **Processed feeds** come from <https://api.transitous.org/gtfs/>. Transitous repairs CSV quoting in some feeds. Then it cleans most GTFS feeds with [gtfsclean](https://github.com/public-transport/gtfsclean), a fork of gtfstidy. Transitous uses these feeds for routing with [MOTIS](https://github.com/motis-project/motis) at <https://api.transitous.org>. MOTIS does not change the feed files.
 - **Unprocessed source feeds** come from <https://api.transitous.org/source-data/raw/>. Transitous stores these files as it downloaded them from the publishers, before any cleaning.
 
-Each Zenodo version of a record contains one snapshot. The README of each version explains the processing in detail. The Zenodo links will appear here after the first versions are published.
+Each Zenodo version of a record contains one snapshot. The README of each version explains the processing in detail. Processed feeds: https://doi.org/10.5281/zenodo.24837569. Unprocessed source feeds: https://doi.org/10.5281/zenodo.24841930.
 
 ## Contents of a version
 
